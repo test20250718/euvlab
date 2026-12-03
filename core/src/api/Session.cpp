@@ -83,8 +83,21 @@ int32_t command_version(EuvSession&, const std::string&, std::string& out_body) 
     return EUV_OK;
 }
 
+// PR0-07: placeholder simulate command on the shared dispatch path. The CLI,
+// GUI and tests all reach this same handler through euv_exec. A simple key
+// lookup is enough here; no new JSON parsing dependency is introduced.
+int32_t command_simulate(EuvSession&, const std::string& request, std::string& out_body) {
+    if (request.find("\"config\"") == std::string::npos) {
+        return EUV_ERR_INVALID_ARG;
+    }
+    out_body = "{\"status\":\"placeholder\",\"fidelity_level\":\"L0\","
+               "\"notes\":[\"physics not implemented; PR1+\"]}";
+    return EUV_OK;
+}
+
 const EuvCommandEntry kCommands[] = {
-    {"version", &command_version}
+    {"version", &command_version},
+    {"simulate", &command_simulate}
 };
 
 EuvCommandHandler find_command(const std::string& name) {
