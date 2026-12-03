@@ -1,0 +1,81 @@
+[
+  {
+    "key": "source.wavelength",
+    "value": "13.5",
+    "unit": "nm",
+    "source": "literature",
+    "fidelity_level": "teaching_v0.1",
+    "ref": "EUV lithography teaching overview; docs/schema/config_v0.1.json"
+  },
+  {
+    "key": "source.dose",
+    "value": "30.0",
+    "unit": "mJ/cm^2",
+    "source": "assumption",
+    "fidelity_level": "teaching_v0.1",
+    "ref": "data/examples/config_minimal.json (teaching default)"
+  },
+  {
+    "key": "mask.pitch",
+    "value": "100.0",
+    "unit": "nm",
+    "source": "assumption",
+    "fidelity_level": "teaching_v0.1",
+    "ref": "data/examples/config_minimal.json (teaching 1d_line_space case)"
+  },
+  {
+    "key": "mask.cd",
+    "value": "50.0",
+    "unit": "nm",
+    "source": "assumption",
+    "fidelity_level": "teaching_v0.1",
+    "ref": "data/examples/config_minimal.json (teaching target CD)"
+  },
+  {
+    "key": "optics.na",
+    "value": "0.33",
+    "unit": "dimensionless",
+    "source": "literature",
+    "fidelity_level": "teaching_v0.1",
+    "ref": "Projection optics NA teaching example; docs/schema/config_v0.1.json"
+  },
+  {
+    "key": "optics.defocus",
+    "value": "0.0",
+    "unit": "nm",
+    "source": "assumption",
+    "fidelity_level": "teaching_v0.1",
+    "ref": "data/examples/config_minimal.json (nominal focus)"
+  },
+  {
+    "key": "resist.dill_a",
+    "value": "0.001",
+    "unit": "1/nm",
+    "source": "assumption",
+    "fidelity_level": "teaching_v0.1",
+    "ref": "Dill A teaching-scale placeholder; docs/schema/config_v0.1.json"
+  },
+  {
+    "key": "resist.peb.diffusion_nm",
+    "value": "5.0",
+    "unit": "nm",
+    "source": "assumption",
+    "fidelity_level": "teaching_v0.1"
+  },
+  {
+    "key": "resist.develop.threshold",
+    "value": "0.3",
+    "unit": "normalized",
+    "source": "assumption",
+    "fidelity_level": "teaching_v0.1",
+    "ref": "docs/schema/config_v0.1.json (default develop threshold)"
+  },
+  {
+    "key": "metrology.cd.target_nm",
+    "value": "50.0",
+    "unit": "nm",
+    "source": "assumption",
+    "fidelity_level": "teaching_v0.1",
+    "ref": "data/examples/config_minimal.json (teaching target CD)"
+  }
+]
