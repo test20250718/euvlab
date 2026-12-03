@@ -1,0 +1,65 @@
+{
+  "_comment": "PR1-10 numerical comparison template. Six field groups mirror data/examples/config_minimal.json. '_' prefixed keys are annotations only and are ignored by the kernel. Reference implementations must be configured with the SAME physical values in their own environment; no reference data is stored in this repo.",
+  "_standard_condition": "1D line/space, pitch=100 nm, cd=50 nm, circular source sigma=0.7, NA=0.33, dose=30 mJ/cm^2, defocus = 0 / 100 / 200 nm. This is a teaching-grade L0 condition, not an engineering process recipe.",
+  "mode": "teaching",
+
+  "source": {
+    "_comment": "Illumination. shape=circle|annulus|dipole; sigma = normalized pupil radius; dose in mJ/cm^2 (recorded for protocol; the current L0 simulate path does not consume dose until PR2 resist); wavelength in nm. Reference must match shape/sigma/wavelength; dose may be unavailable at aerial-image level - document it if so.",
+    "shape": "circle",
+    "sigma": 0.7,
+    "dose": 30.0,
+    "wavelength": 13.5
+  },
+
+  "mask": {
+    "_comment": "Thin binary 1D line/space grating. pitch and cd in nm; 50% duty cycle. Reference must use the same grating (thin-mask approximation; absorber phase and M3D effects are outside L0 scope).",
+    "type": "1d_line_space",
+    "pitch": 100.0,
+    "cd": 50.0
+  },
+
+  "optics": {
+    "_comment": "Projection optics. na is numerical aperture (dimensionless); defocus in nm is the base value and is overridden per case below. Defocus sign convention must be checked against the reference implementation and recorded in the report.",
+    "na": 0.33,
+    "defocus": 0.0
+  },
+
+  "resist": {
+    "_comment": "Reserved for PR2. Kept here so the six-group config schema stays identical to config_minimal.json; the L0 aerial-image comparison does not depend on resist parameters. Reference implementations may not expose these - mark 'parameter unavailable' rather than inventing a value.",
+    "dill_abc": [0.001, 0.2, 0.05],
+    "shot_noise": {
+      "enabled": true,
+      "seed": 1
+    }
+  },
+
+  "metrology": {
+    "_comment": "Target CD in nm used by the report. At PR1-10 the kernel does not extract CD from the aerial image (PR2-06 does); CD relative difference in the report is therefore 'pending' until the resist/metrology chain exists.",
+    "cd": {
+      "target_nm": 50.0
+    }
+  },
+
+  "_comparison_set": {
+    "_comment": "Case list consumed by collect_baseline.ps1. Each case overrides optics.defocus from the base config above. Add cases here only, never hand-edit baseline_pr1.json.",
+    "id_prefix": "STD-LS100-C50-SIG07",
+    "label": "standard 1D line/space comparison, 13.5 nm EUV, teaching L0",
+    "cases": [
+      {
+        "id": "STD-LS100-C50-SIG07-DF000",
+        "label": "defocus 0 nm (best focus)",
+        "overrides": { "optics": { "defocus": 0.0 } }
+      },
+      {
+        "id": "STD-LS100-C50-SIG07-DF100",
+        "label": "defocus 100 nm",
+        "overrides": { "optics": { "defocus": 100.0 } }
+      },
+      {
+        "id": "STD-LS100-C50-SIG07-DF200",
+        "label": "defocus 200 nm",
+        "overrides": { "optics": { "defocus": 200.0 } }
+      }
+    ]
+  }
+}

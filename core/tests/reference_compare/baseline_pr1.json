@@ -1,0 +1,126 @@
+﻿{
+    "schema":  "euvlab.baseline.pr1/1",
+    "generated_at_utc":  "2026-12-03T10:35:34.3700144Z",
+    "purpose":  "PR1-10 numerical comparison baseline: REAL output of this kernel only",
+    "kernel_version":  "0.1.0-pr0",
+    "fidelity_scope":  "teaching L0; scalar Hopkins source-point summation; thin-mask 13.5 nm; non-engineering-grade",
+    "reference_data_policy":  "This file contains NO reference implementation values. Reference columns stay pending external run.",
+    "machine":  {
+                    "os":  "Microsoft Windows NT 10.0.19045.0",
+                    "os_name":  "Windows_NT",
+                    "computer":  "WIN-OMRPVC7G97F",
+                    "powershell":  "5.1.19041.6456",
+                    "clr":  "4.0.30319.42000"
+                },
+    "toolchain":  {
+                      "cli_path":  "E:\\my-works\\euvlab\\build_manual\\euvcli.exe",
+                      "compiler_note":  "MSVC 14.44.35207 x64, /std:c++17 /EHsc /W3 /MD /utf-8 (per scripts/build_msvc.ps1)",
+                      "runtime_note":  "C++17 native CLI, no external physics library; JSON via bundled nlohmann/json 3.11.3",
+                      "build_command":  "powershell -ExecutionPolicy Bypass -File scripts\\build_msvc.ps1 -SkipUi"
+                  },
+    "template_path":  "E:\\my-works\\euvlab\\core\\tests\\reference_compare\\config_template.json",
+    "cases":  [
+                  {
+                      "id":  "STD-LS100-C50-SIG07-DF000",
+                      "label":  "defocus 0 nm (best focus)",
+                      "config":  {
+                                     "mode":  "teaching",
+                                     "source_shape":  "circle",
+                                     "sigma":  0.7,
+                                     "dose_mj_cm2":  30,
+                                     "wavelength_nm":  13.5,
+                                     "mask_type":  "1d_line_space",
+                                     "pitch_nm":  100,
+                                     "cd_nm":  50,
+                                     "na":  0.33,
+                                     "defocus_nm":  0,
+                                     "target_cd_nm":  50
+                                 },
+                      "result":  {
+                                     "status":  "ok",
+                                     "fidelity_level":  "teaching_v0.1",
+                                     "width":  64,
+                                     "height":  64,
+                                     "dx_nm":  1.5625,
+                                     "aerial":  {
+                                                    "min":  0.0101249133,
+                                                    "max":  1,
+                                                    "mean":  0.4292785539
+                                                },
+                                     "notes":  [
+                                                   "teaching-scale / non-engineering-grade",
+                                                   "thin-mask approximation at 13.5 nm EUV: absorber phase and 3D mask effects are ignored; aerial image only, no resist or metrology (PR2)"
+                                               ]
+                                 },
+                      "reference_values":  "pending external run"
+                  },
+                  {
+                      "id":  "STD-LS100-C50-SIG07-DF100",
+                      "label":  "defocus 100 nm",
+                      "config":  {
+                                     "mode":  "teaching",
+                                     "source_shape":  "circle",
+                                     "sigma":  0.7,
+                                     "dose_mj_cm2":  30,
+                                     "wavelength_nm":  13.5,
+                                     "mask_type":  "1d_line_space",
+                                     "pitch_nm":  100,
+                                     "cd_nm":  50,
+                                     "na":  0.33,
+                                     "defocus_nm":  100,
+                                     "target_cd_nm":  50
+                                 },
+                      "result":  {
+                                     "status":  "ok",
+                                     "fidelity_level":  "teaching_v0.1",
+                                     "width":  64,
+                                     "height":  64,
+                                     "dx_nm":  1.5625,
+                                     "aerial":  {
+                                                    "min":  0.0736693478,
+                                                    "max":  0.9193367254,
+                                                    "mean":  0.4467187124
+                                                },
+                                     "notes":  [
+                                                   "teaching-scale / non-engineering-grade",
+                                                   "thin-mask approximation at 13.5 nm EUV: absorber phase and 3D mask effects are ignored; aerial image only, no resist or metrology (PR2)"
+                                               ]
+                                 },
+                      "reference_values":  "pending external run"
+                  },
+                  {
+                      "id":  "STD-LS100-C50-SIG07-DF200",
+                      "label":  "defocus 200 nm",
+                      "config":  {
+                                     "mode":  "teaching",
+                                     "source_shape":  "circle",
+                                     "sigma":  0.7,
+                                     "dose_mj_cm2":  30,
+                                     "wavelength_nm":  13.5,
+                                     "mask_type":  "1d_line_space",
+                                     "pitch_nm":  100,
+                                     "cd_nm":  50,
+                                     "na":  0.33,
+                                     "defocus_nm":  200,
+                                     "target_cd_nm":  50
+                                 },
+                      "result":  {
+                                     "status":  "ok",
+                                     "fidelity_level":  "teaching_v0.1",
+                                     "width":  64,
+                                     "height":  64,
+                                     "dx_nm":  1.5625,
+                                     "aerial":  {
+                                                    "min":  0.281159707,
+                                                    "max":  0.5841385446,
+                                                    "mean":  0.4467187124
+                                                },
+                                     "notes":  [
+                                                   "teaching-scale / non-engineering-grade",
+                                                   "thin-mask approximation at 13.5 nm EUV: absorber phase and 3D mask effects are ignored; aerial image only, no resist or metrology (PR2)"
+                                               ]
+                                 },
+                      "reference_values":  "pending external run"
+                  }
+              ]
+}
