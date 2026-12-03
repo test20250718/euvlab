@@ -49,6 +49,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/api/FieldStore.cpp
     core/src/physics/Resist.cpp
     core/src/physics/Stochastics.cpp
+    core/src/physics/Peb.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -95,6 +96,7 @@ set(EUVLAB_TESTS
     test_field
     test_dill
     test_stochastics
+    test_peb
 )
 foreach(test_name IN LISTS EUVLAB_TESTS)
     add_executable(${test_name} core/tests/${test_name}.cpp)
