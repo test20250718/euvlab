@@ -48,6 +48,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/physics/Imaging.cpp
     core/src/api/FieldStore.cpp
     core/src/physics/Resist.cpp
+    core/src/physics/Stochastics.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -93,6 +94,7 @@ set(EUVLAB_TESTS
     test_imaging
     test_field
     test_dill
+    test_stochastics
 )
 foreach(test_name IN LISTS EUVLAB_TESTS)
     add_executable(${test_name} core/tests/${test_name}.cpp)
