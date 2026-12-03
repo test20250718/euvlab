@@ -17,8 +17,10 @@
     Outputs (all under <repo>\build_manual, which is .gitignored):
       - euv.dll           : shared library implementing the frozen C ABI
       - euvcli.exe        : headless CLI
-      - test_session.exe / test_result.exe / test_json.exe
-        / test_param_registry.exe / test_cli.exe
+      - 11 C++ tests      : PR0 API tests + PR1 math/physics tests
+        (test_session / test_result / test_json / test_param_registry /
+         test_cli / test_math_grid / test_fft / test_constants /
+         test_source / test_illumination / test_mask)
       - rust-target\      : Rust build output when UI build is enabled
 
     Sandbox note: when a build-script/test binary cannot execute from the
@@ -116,19 +118,32 @@ try {
     ) -join ';')
 
     $common = @(
-        '/nologo', '/std:c++17', '/EHsc', '/W3', '/MD',
+        '/nologo', '/std:c++17', '/EHsc', '/W3', '/MD', '/utf-8',
         '/DEUV_API_EXPORTS=',
         "/I`"$repo\core\include`"",
         "/I`"$repo\core\src\api`"",
+        "/I`"$repo\core\src\math`"",
+        "/I`"$repo\core\src\physics`"",
         "/I`"$repo\3rdparty`""
     )
 
     # ---- Core translation units (shared by DLL, CLI and tests) -----------
-    $coreSources = @('Session.cpp', 'Result.cpp', 'ParamRegistry.cpp')
+    # Each entry is a repo-relative .cpp path; obj name is the file stem.
+    $coreSources = @(
+        'core\src\api\Session.cpp',
+        'core\src\api\Result.cpp',
+        'core\src\api\ParamRegistry.cpp',
+        'core\src\math\Grid.cpp',
+        'core\src\math\Fft.cpp',
+        'core\src\physics\Source.cpp',
+        'core\src\physics\Illumination.cpp',
+        'core\src\physics\Mask.cpp'
+    )
     $coreObjects = @()
     foreach ($source in $coreSources) {
-        $obj = Join-Path $build ($source -replace '\.cpp$', '.obj')
-        Invoke-BuildStep "compile $source" $cl (@('/c', "/Fo`"$obj`"") + $common + @(Join-Path $repo "core\src\api\$source"))
+        $stem = [System.IO.Path]::GetFileNameWithoutExtension($source)
+        $obj = Join-Path $build "$stem.obj"
+        Invoke-BuildStep "compile $source" $cl (@('/c', "/Fo`"$obj`"") + $common + @(Join-Path $repo $source))
         $coreObjects += $obj
     }
 
@@ -141,7 +156,11 @@ try {
     Invoke-BuildStep 'build euvcli.exe' $cl ($common + @((Join-Path $repo 'core\cli\main.cpp')) + $coreObjects + @("/Fe:$cli"))
 
     # ---- 3. all C++ tests ------------------------------------------------
-    $testNames = @('test_session', 'test_result', 'test_json', 'test_param_registry', 'test_cli')
+    $testNames = @(
+        'test_session', 'test_result', 'test_json', 'test_param_registry', 'test_cli',
+        'test_math_grid', 'test_fft', 'test_constants', 'test_source',
+        'test_illumination', 'test_mask'
+    )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"
         Invoke-BuildStep "build $name.exe" $cl ($common + @((Join-Path $repo "core\tests\$name.cpp")) + $coreObjects + @("/Fe:$exe"))
@@ -171,7 +190,7 @@ try {
         if ($failed.Count -gt 0) {
             throw "C++ test(s) failed: $($failed -join ', ')"
         }
-        Write-Host 'All 5 C++ tests passed.'
+        Write-Host "All $($testNames.Count) C++ tests passed."
     } finally {
         Pop-Location
         Remove-Item -LiteralPath $stage -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue

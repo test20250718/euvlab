@@ -25,6 +25,13 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Some source files carry Chinese comments (precision-contract wording required
+# by the task cards). MSVC must read them as UTF-8 or /WX turns C4819 into an
+# error. GCC/Clang already default to UTF-8.
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 option(EUVLAB_BUILD_UI "Build the Rust/egui UI via outer cargo (default OFF)" OFF)
 
 # Core translation units are shared by the static library and the shared DLL.
@@ -32,11 +39,18 @@ set(EUVLAB_CORE_SOURCES
     core/src/api/Session.cpp
     core/src/api/Result.cpp
     core/src/api/ParamRegistry.cpp
+    core/src/math/Grid.cpp
+    core/src/math/Fft.cpp
+    core/src/physics/Source.cpp
+    core/src/physics/Illumination.cpp
+    core/src/physics/Mask.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
     ${CMAKE_CURRENT_SOURCE_DIR}/core/include
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/api
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/src/math
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/src/physics
     ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty
 )
 
@@ -65,6 +79,12 @@ set(EUVLAB_TESTS
     test_json
     test_param_registry
     test_cli
+    test_math_grid
+    test_fft
+    test_constants
+    test_source
+    test_illumination
+    test_mask
 )
 foreach(test_name IN LISTS EUVLAB_TESTS)
     add_executable(${test_name} core/tests/${test_name}.cpp)
