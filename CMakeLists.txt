@@ -1,0 +1,95 @@
+# EUVLab - CMake build (PR0-09).
+#
+# Two build tracks are intentionally kept (ADR-09 / risk table in 实现规划-v0.1.md):
+#   1. CMake (this file) - primary track; used by CI with a Visual Studio generator.
+#   2. scripts/build_msvc.ps1 - standalone manual MSVC track for this machine,
+#      where CMake may fail to auto-detect MSVC (vcvars64.bat is unavailable because
+#      reg.exe is disabled in the sandbox).
+#
+# Usage (from repository root):
+#   cmake -S . -B build
+#   cmake --build build --config Release
+#   ctest --test-dir build -C Release --output-on-failure
+#
+# Rust UI is OFF by default so CI does not require cargo for the C++ track.
+# To build the UI as part of CMake, configure with -DEUVLAB_BUILD_UI=ON. In that
+# mode cargo is invoked from this directory with CARGO_TARGET_DIR pointing into
+# the CMake binary directory, and ui/Cargo.toml is used as the manifest path.
+
+cmake_minimum_required(VERSION 3.20)
+project(EUVLab VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(EUVLAB_BUILD_UI "Build the Rust/egui UI via outer cargo (default OFF)" OFF)
+
+# Core translation units are shared by the static library and the shared DLL.
+set(EUVLAB_CORE_SOURCES
+    core/src/api/Session.cpp
+    core/src/api/Result.cpp
+    core/src/api/ParamRegistry.cpp
+)
+
+set(EUVLAB_INCLUDE_DIRS
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/src/api
+    ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty
+)
+
+# Target 1: static core library, linked by euvcli and every C++ test.
+add_library(euv_core STATIC ${EUVLAB_CORE_SOURCES})
+target_include_directories(euv_core PUBLIC ${EUVLAB_INCLUDE_DIRS})
+# Session.cpp/Result.cpp implement the frozen C ABI; the other translation units
+# that include <euv/api.h> must see the same (non-dllimport) declarations.
+target_compile_definitions(euv_core PUBLIC EUV_API_EXPORTS=)
+
+# Target 2: shared library / Windows DLL implementing the frozen C ABI.
+add_library(euv SHARED ${EUVLAB_CORE_SOURCES})
+target_include_directories(euv PUBLIC ${EUVLAB_INCLUDE_DIRS})
+target_compile_definitions(euv PRIVATE EUV_API_EXPORTS=)
+set_target_properties(euv PROPERTIES OUTPUT_NAME euv)
+
+# Target 3: headless CLI. All commands go through the same C ABI as the DLL.
+add_executable(euvcli core/cli/main.cpp)
+target_link_libraries(euvcli PRIVATE euv_core)
+
+# Tests: each is a standalone executable linked against euv_core.
+enable_testing()
+set(EUVLAB_TESTS
+    test_session
+    test_result
+    test_json
+    test_param_registry
+    test_cli
+)
+foreach(test_name IN LISTS EUVLAB_TESTS)
+    add_executable(${test_name} core/tests/${test_name}.cpp)
+    target_link_libraries(${test_name} PRIVATE euv_core)
+    # Some tests read data/examples/*.json relative to the repository root.
+    add_test(
+        NAME ${test_name}
+        COMMAND ${test_name}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+endforeach()
+
+# Optional Rust UI track (opt-in; OFF keeps CI free of a cargo dependency).
+if(EUVLAB_BUILD_UI)
+    find_program(CARGO_EXECUTABLE cargo)
+    if(NOT CARGO_EXECUTABLE)
+        message(FATAL_ERROR "EUVLAB_BUILD_UI=ON but cargo was not found in PATH")
+    endif()
+    add_custom_target(euv_ui ALL
+        COMMAND ${CMAKE_COMMAND} -E env
+                "CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/rust-target"
+                "${CARGO_EXECUTABLE}" build
+                --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/ui/Cargo.toml"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMENT "Building Rust UI via cargo (ui/Cargo.toml)"
+        VERBATIM
+    )
+else()
+    message(STATUS "EUVLAB_BUILD_UI is OFF: skipping Rust UI. Use -DEUVLAB_BUILD_UI=ON to build it.")
+endif()

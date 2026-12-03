@@ -1,0 +1,49 @@
+name: EUVLab PR0 CI
+
+# PR0-09 dual-track CI (ADR-09): CMake/ctest for the C++ core, cargo for the UI.
+# The Rust FFI smoke test in ui/src/ffi.rs checks EUV_DLL_PATH and returns early
+# when it is unset (only the "missing DLL" error-path test runs). That is
+# acceptable here: the C ABI itself is exercised by the five ctest targets.
+# EUVLAB_BUILD_UI stays OFF for the CMake track, so CI does not build the UI twice.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  cpp-cmake:
+    name: C++ core (CMake + ctest)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure (Visual Studio generator)
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Test (ctest)
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  rust-ui:
+    name: Rust UI (cargo build + cargo test)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo build
+        run: cargo build --manifest-path ui/Cargo.toml
+
+      - name: Cargo test
+        run: cargo test --manifest-path ui/Cargo.toml
