@@ -21,7 +21,7 @@
         (test_session / test_result / test_json / test_param_registry /
          test_cli / test_math_grid / test_fft / test_constants /
          test_source / test_illumination / test_mask / test_pupil / test_imaging /
-         test_field / test_dill / test_stochastics / test_peb)
+         test_field / test_dill / test_stochastics / test_peb / test_develop)
       - rust-target\      : Rust build output when UI build is enabled
 
     Sandbox note: when a build-script/test binary cannot execute from the
@@ -144,7 +144,8 @@ try {
         'core\src\api\FieldStore.cpp',
         'core\src\physics\Resist.cpp',
         'core\src\physics\Stochastics.cpp',
-        'core\src\physics\Peb.cpp'
+        'core\src\physics\Peb.cpp',
+        'core\src\physics\Develop.cpp'
     )
     $coreObjects = @()
     foreach ($source in $coreSources) {
@@ -167,7 +168,7 @@ try {
         'test_session', 'test_result', 'test_json', 'test_param_registry', 'test_cli',
         'test_math_grid', 'test_fft', 'test_constants', 'test_source',
         'test_illumination', 'test_mask', 'test_pupil', 'test_imaging',         'test_field',
-        'test_dill', 'test_stochastics', 'test_peb'
+        'test_dill', 'test_stochastics', 'test_peb', 'test_develop'
     )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"

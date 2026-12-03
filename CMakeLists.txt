@@ -50,6 +50,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/physics/Resist.cpp
     core/src/physics/Stochastics.cpp
     core/src/physics/Peb.cpp
+    core/src/physics/Develop.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -97,6 +98,7 @@ set(EUVLAB_TESTS
     test_dill
     test_stochastics
     test_peb
+    test_develop
 )
 foreach(test_name IN LISTS EUVLAB_TESTS)
     add_executable(${test_name} core/tests/${test_name}.cpp)
