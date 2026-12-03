@@ -1,0 +1,216 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/test20250718/euvlab/blob/main/docs/schema/config_v0.1.json",
+  "title": "EUV Virtual System configuration schema v0.1",
+  "description": "Frozen v0.1 configuration contract. Six top-level groups: mode, source, mask, optics, resist, metrology. Values are teaching-level approximations, not process truth.",
+  "type": "object",
+  "required": ["mode", "source", "mask", "optics", "resist", "metrology"],
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": ["teaching", "calibration"],
+      "default": "teaching",
+      "description": "Operating mode: teaching demo or calibration workbench."
+    },
+    "source": {
+      "type": "object",
+      "description": "Illumination source settings (shape, sigma, dose, wavelength).",
+      "required": ["shape", "dose"],
+      "properties": {
+        "shape": {
+          "type": "string",
+          "enum": ["circle", "annulus", "dipole"],
+          "default": "circle",
+          "description": "Illumination pupil shape; circle is the minimal teaching case."
+        },
+        "sigma": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.3,
+          "description": "Partial coherence sigma, normalized pupil radius."
+        },
+        "dose": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 30.0,
+          "description": "Exposure dose in mJ/cm^2."
+        },
+        "wavelength": {
+          "type": "number",
+          "default": 13.5,
+          "description": "Source wavelength in nm; default 13.5 (EUV)."
+        }
+      }
+    },
+    "mask": {
+      "type": "object",
+      "description": "Mask geometry settings for the 1D line/space case.",
+      "required": ["type", "pitch", "cd"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["1d_line_space"],
+          "default": "1d_line_space",
+          "description": "Mask pattern type; v0.1 supports 1D line/space only."
+        },
+        "pitch": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Line/space pitch in nm."
+        },
+        "cd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Target line critical dimension in nm."
+        }
+      }
+    },
+    "optics": {
+      "type": "object",
+      "description": "Projection optics settings (numerical aperture, defocus, aberrations).",
+      "required": ["na"],
+      "properties": {
+        "na": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "default": 0.33,
+          "description": "Numerical aperture of the projection optics."
+        },
+        "defocus": {
+          "type": "number",
+          "default": 0.0,
+          "description": "Defocus in nm; positive and negative values are allowed."
+        },
+        "aberrations": {
+          "type": "object",
+          "description": "Zernike aberration coefficients in nm (v0.1 teaching subset).",
+          "properties": {
+            "z4_defocus": {
+              "type": "number",
+              "default": 0.0,
+              "description": "Zernike Z4 defocus coefficient in nm."
+            },
+            "z5_astig": {
+              "type": "number",
+              "default": 0.0,
+              "description": "Zernike Z5 astigmatism coefficient in nm."
+            },
+            "z9_spherical": {
+              "type": "number",
+              "default": 0.0,
+              "description": "Zernike Z9 spherical coefficient in nm."
+            }
+          }
+        }
+      }
+    },
+    "resist": {
+      "type": "object",
+      "description": "Photoresist model settings (Dill ABC, PEB, develop, shot noise).",
+      "properties": {
+        "dill_abc": {
+          "type": "array",
+          "description": "Dill A/B/C parameters [A, B, C] in order; three numbers required.",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "description": "One Dill coefficient (A, B, or C)."
+          }
+        },
+        "peb": {
+          "type": "object",
+          "description": "Post-exposure bake settings.",
+          "properties": {
+            "duration_s": {
+              "type": "number",
+              "default": 0.0,
+              "description": "PEB duration in seconds."
+            },
+            "diffusion_nm": {
+              "type": "number",
+              "default": 0.0,
+              "description": "Acid diffusion length in nm."
+            }
+          }
+        },
+        "develop": {
+          "type": "object",
+          "description": "Development settings.",
+          "properties": {
+            "threshold": {
+              "type": "number",
+              "default": 0.3,
+              "description": "Normalized development threshold."
+            }
+          }
+        },
+        "shot_noise": {
+          "type": "object",
+          "description": "Photon shot-noise settings.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether stochastic shot noise is enabled."
+            },
+            "seed": {
+              "type": "integer",
+              "default": 1,
+              "description": "Random seed for reproducible stochastic runs."
+            }
+          }
+        }
+      }
+    },
+    "metrology": {
+      "type": "object",
+      "description": "Metrology targets and metrics (cd, nils, epe, ler).",
+      "properties": {
+        "cd": {
+          "type": "object",
+          "description": "Critical-dimension measurement settings.",
+          "properties": {
+            "target_nm": {
+              "type": "number",
+              "description": "Target CD in nm for error reporting."
+            }
+          }
+        },
+        "nils": {
+          "type": "object",
+          "description": "Normalized image log slope settings.",
+          "properties": {
+            "threshold": {
+              "type": "number",
+              "default": 0.3,
+              "description": "Intensity threshold used for NILS evaluation."
+            }
+          }
+        },
+        "epe": {
+          "type": "object",
+          "description": "Edge placement error settings.",
+          "properties": {
+            "target_nm": {
+              "type": "number",
+              "description": "Reference edge position in nm for EPE."
+            }
+          }
+        },
+        "ler": {
+          "type": "object",
+          "description": "Line-edge roughness settings.",
+          "properties": {
+            "target_nm_3sigma": {
+              "type": "number",
+              "description": "Target 3-sigma LER in nm for comparison only."
+            }
+          }
+        }
+      }
+    }
+  }
+}

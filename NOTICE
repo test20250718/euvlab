@@ -25,4 +25,11 @@ header-only JSON 库、构建/测试工具等），须在此逐条署名，注�
   - 许可证类型
   - 用途（工具/依赖，非核心物理实现）
 
-目前署名条目：无。
+目前署名条目：
+
+- 名称：nlohmann/json
+  - 版本：3.11.3
+  - 项目地址：https://github.com/nlohmann/json
+  - 许可证：MIT（全文见 3rdparty/nlohmann/LICENSE.txt）
+  - 用途：工具——JSON 解析/序列化，非核心物理实现。
+
