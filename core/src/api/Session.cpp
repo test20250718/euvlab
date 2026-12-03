@@ -1,7 +1,7 @@
 /*
- * PR0-03: session pool and command dispatch skeleton.
- * This translation unit implements the frozen C ABI in core/include/euv/api.h.
- * No third-party JSON library is used (that belongs to PR0-04).
+ * PR0-03 session pool / command dispatch skeleton, extended by PR0-06 with the
+ * unified EuvResult result JSON envelope. This translation unit implements the
+ * frozen C ABI in core/include/euv/api.h; that header is unchanged.
  */
 
 // Build the ABI implementation directly into the test executable: no import
@@ -10,9 +10,9 @@
 #include <euv/api.h>
 
 #include "Session.h"
+#include "Result.h"
 
 #include <cctype>
-#include <cstdio>
 #include <limits>
 #include <memory>
 #include <string>
@@ -64,35 +64,22 @@ std::string extract_command(const char* json) {
     return text.substr(pos, end - pos);
 }
 
-std::string json_escape(const std::string& value) {
-    std::string out;
-    out.reserve(value.size() + 2);
-    for (unsigned char c : value) {
-        switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (c < 0x20) {
-                char buffer[8];
-                std::snprintf(buffer, sizeof(buffer), "\\u%04x", static_cast<unsigned int>(c));
-                out += buffer;
-            } else {
-                out += static_cast<char>(c);
-            }
-        }
+// PR0-06: build the failure JSON first, then read the error text back from
+// that same JSON. euv_last_error() and the JSON "error" field are therefore
+// identical by construction.
+int32_t report_failure(EuvSession& session, int32_t code, const std::string& detail) {
+    const std::string json = EuvResult::failure(code, detail);
+    std::string message;
+    if (!EuvResult::error_of(json, message)) {
+        message = EuvResult::error_message(code);
     }
-    return out;
+    session.set_last_result(json);
+    session.set_last_error(message);
+    return code;
 }
 
-void write_failure(std::string& buffer, const std::string& error) {
-    buffer = "{\"ok\":false,\"error\":\"" + json_escape(error) + "\"}";
-}
-
-int32_t command_version(EuvSession&, const std::string&, std::string& out_json) {
-    out_json = "{\"ok\":true,\"result\":{\"version\":\"" + std::string(kVersion) + "\"}}";
+int32_t command_version(EuvSession&, const std::string&, std::string& out_body) {
+    out_body = "{\"version\":\"" + std::string(kVersion) + "\"}";
     return EUV_OK;
 }
 
@@ -134,41 +121,36 @@ int32_t EuvSession::execute(const char* json) {
         last_result_.clear();
 
         if (json == nullptr) {
-            set_last_error("null command request");
-            write_failure(last_result_, last_error_);
-            return EUV_ERR_INVALID_ARG;
+            return report_failure(*this, EUV_ERR_INVALID_ARG, "null command request");
         }
 
         const std::string command = extract_command(json);
         if (command.empty()) {
-            set_last_error("missing or malformed \"cmd\" field");
-            write_failure(last_result_, last_error_);
-            return EUV_ERR_INVALID_ARG;
+            return report_failure(*this, EUV_ERR_INVALID_ARG,
+                                  "missing or malformed \"cmd\" field");
         }
 
         EuvCommandHandler handler = find_command(command);
         if (handler == nullptr) {
-            set_last_error("unknown command: " + command);
-            write_failure(last_result_, last_error_);
-            return EUV_ERR_NOT_IMPLEMENTED;
+            return report_failure(*this, EUV_ERR_NOT_IMPLEMENTED,
+                                  "unknown command: " + command);
         }
 
         std::string reply;
         const int32_t status = handler(*this, std::string(json), reply);
-        if (status != EUV_OK && last_error_.empty()) {
-            set_last_error("command failed: " + command);
+        if (status != EUV_OK) {
+            const std::string detail = last_error_.empty()
+                                           ? std::string("command failed: ") + command
+                                           : last_error_;
+            return report_failure(*this, status, detail);
         }
-        if (status == EUV_OK) {
-            set_last_result(reply);
-        } else {
-            write_failure(last_result_, last_error_);
-        }
+        set_last_result(EuvResult::success(reply));
         return status;
     } catch (...) {
         // Nothing may escape across the C ABI.
         try {
-            set_last_error("internal error while executing command");
-            write_failure(last_result_, last_error_);
+            report_failure(*this, EUV_ERR_INTERNAL,
+                           "internal error while executing command");
         } catch (...) {
         }
         return EUV_ERR_INTERNAL;
