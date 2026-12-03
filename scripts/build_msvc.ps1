@@ -20,7 +20,8 @@
       - 11 C++ tests      : PR0 API tests + PR1 math/physics tests
         (test_session / test_result / test_json / test_param_registry /
          test_cli / test_math_grid / test_fft / test_constants /
-         test_source / test_illumination / test_mask / test_pupil / test_imaging)
+         test_source / test_illumination / test_mask / test_pupil / test_imaging /
+         test_field)
       - rust-target\      : Rust build output when UI build is enabled
 
     Sandbox note: when a build-script/test binary cannot execute from the
@@ -139,7 +140,8 @@ try {
         'core\src\physics\Illumination.cpp',
         'core\src\physics\Mask.cpp',
         'core\src\physics\Pupil.cpp',
-        'core\src\physics\Imaging.cpp'
+        'core\src\physics\Imaging.cpp',
+        'core\src\api\FieldStore.cpp'
     )
     $coreObjects = @()
     foreach ($source in $coreSources) {
@@ -161,7 +163,7 @@ try {
     $testNames = @(
         'test_session', 'test_result', 'test_json', 'test_param_registry', 'test_cli',
         'test_math_grid', 'test_fft', 'test_constants', 'test_source',
-        'test_illumination', 'test_mask', 'test_pupil', 'test_imaging'
+        'test_illumination', 'test_mask', 'test_pupil', 'test_imaging', 'test_field'
     )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"

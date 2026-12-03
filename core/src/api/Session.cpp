@@ -10,11 +10,18 @@
 #include <euv/api.h>
 
 #include "Session.h"
+#include "Json.h"
 #include "Result.h"
 
+#include "Constants.h"
+#include "Imaging.h"
+
 #include <cctype>
+#include <cmath>
+#include <iomanip>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -83,15 +90,98 @@ int32_t command_version(EuvSession&, const std::string&, std::string& out_body) 
     return EUV_OK;
 }
 
-// PR0-07: placeholder simulate command on the shared dispatch path. The CLI,
-// GUI and tests all reach this same handler through euv_exec. A simple key
-// lookup is enough here; no new JSON parsing dependency is introduced.
-int32_t command_simulate(EuvSession&, const std::string& request, std::string& out_body) {
-    if (request.find("\"config\"") == std::string::npos) {
+// PR1-09: the real (teaching-scale) imaging path replaces the PR0-07
+// placeholder. Large sample arrays are never serialized into JSON (ADR-04);
+// they are exposed through the euv_field("aerial", ...) snapshot instead.
+std::string format_number(double value) {
+    std::ostringstream stream;
+    stream << std::setprecision(10) << (std::isfinite(value) ? value : 0.0);
+    return stream.str();
+}
+
+int32_t command_simulate(EuvSession& session, const std::string& request,
+                         std::string& out_body) {
+    EuvJson document;
+    if (!EuvJson::try_parse(request, document)) {
+        session.set_last_error("simulate: malformed request JSON");
         return EUV_ERR_INVALID_ARG;
     }
-    out_body = "{\"status\":\"placeholder\",\"fidelity_level\":\"L0\","
-               "\"notes\":[\"physics not implemented; PR1+\"]}";
+    const EuvJson config = document.at("config");
+    if (config.is_null()) {
+        session.set_last_error("simulate: missing config object");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    // Missing fields intentionally fall back to the physics modules'
+    // teaching-scale defaults; no field is silently invented here.
+    EuvMaskParams mask;
+    EuvIlluminationParams illumination;
+    EuvPupilParams pupil;
+    EuvImagingParams imaging;
+
+    const EuvJson mask_config = config.at("mask");
+    mask.pitch_nm = mask_config.get_double(
+        "pitch_nm", mask_config.get_double("pitch", mask.pitch_nm));
+    mask.cd_nm = mask_config.get_double(
+        "cd_nm", mask_config.get_double("cd", mask.cd_nm));
+
+    const EuvJson source_config = config.at("source");
+    const std::string shape = source_config.get_string("shape", "circle");
+    if (shape == "annulus") {
+        illumination.shape = EuvIlluminationShape::Annulus;
+    } else if (shape == "dipole") {
+        illumination.shape = EuvIlluminationShape::Dipole;
+    } else {
+        illumination.shape = EuvIlluminationShape::Circle;
+    }
+    illumination.sigma = source_config.get_double("sigma", illumination.sigma);
+
+    const EuvJson optics_config = config.at("optics");
+    pupil.na = optics_config.get_double("na", pupil.na);
+    pupil.defocus_nm = optics_config.get_double(
+        "defocus_nm", optics_config.get_double("defocus", pupil.defocus_nm));
+
+    EuvAerialImage image(mask, illumination, pupil, imaging);
+    const std::vector<double> aerial = image.intensity_nm();
+    // 1D pattern: the y spacing equals the x spacing.
+    session.field_store().store("aerial", aerial, image.width(), image.height(),
+                                image.dx_nm(), image.dx_nm());
+
+    double minimum = 0.0;
+    double maximum = 0.0;
+    double total = 0.0;
+    if (!aerial.empty()) {
+        minimum = aerial[0];
+        maximum = aerial[0];
+        for (double value : aerial) {
+            const double safe = std::isfinite(value) ? value : 0.0;
+            if (safe < minimum) {
+                minimum = safe;
+            }
+            if (safe > maximum) {
+                maximum = safe;
+            }
+            total += safe;
+        }
+    }
+    const double mean = aerial.empty()
+                            ? 0.0
+                            : total / static_cast<double>(aerial.size());
+
+    std::ostringstream body;
+    body << "{\"status\":\"ok\""
+         << ",\"fidelity_level\":\"" << EuvConstants::fidelity_level << "\""
+         << ",\"width\":" << image.width()
+         << ",\"height\":" << image.height()
+         << ",\"dx_nm\":" << format_number(image.dx_nm())
+         << ",\"aerial\":{\"min\":" << format_number(minimum)
+         << ",\"max\":" << format_number(maximum)
+         << ",\"mean\":" << format_number(mean) << "}"
+         << ",\"notes\":[\"teaching-scale / non-engineering-grade\","
+         << "\"thin-mask approximation at 13.5 nm EUV: absorber phase and "
+            "3D mask effects are ignored; aerial image only, no resist or "
+            "metrology (PR2)\"]}";
+    out_body = body.str();
     return EUV_OK;
 }
 
@@ -132,6 +222,10 @@ int32_t EuvSession::execute(const char* json) {
     try {
         last_error_.clear();
         last_result_.clear();
+        // PR1-09: every euv_exec call invalidates previously exported
+        // snapshots, including malformed/failed commands. This is the
+        // frozen "valid until the next euv_exec" lifetime contract.
+        field_store_.clear();
 
         if (json == nullptr) {
             return report_failure(*this, EUV_ERR_INVALID_ARG, "null command request");
@@ -224,15 +318,23 @@ extern "C" EUV_API int32_t euv_exec(int32_t handle, const char* json, const char
 }
 
 extern "C" EUV_API int32_t euv_field(int32_t handle, const char* name, EuvField* out) {
-    (void)name;
-    (void)out;
     try {
+        if (name == nullptr || name[0] == '\0' || out == nullptr) {
+            return EUV_ERR_INVALID_ARG;
+        }
         EuvSession* session = find_session(handle);
         if (session == nullptr) {
             return EUV_ERR_INVALID_ARG;
         }
-        session->set_last_error("euv_field is not implemented yet (PR1-09)");
-        return EUV_ERR_NOT_IMPLEMENTED;
+        if (!session->field_store().get(name, out)) {
+            // Frozen choice for this card: an unknown snapshot name is
+            // reported as NOT_IMPLEMENTED (there is no such exported field),
+            // not INVALID_ARG -- the arguments themselves are well formed.
+            session->set_last_error(std::string("euv_field: unknown field: ") + name);
+            return EUV_ERR_NOT_IMPLEMENTED;
+        }
+        session->clear_last_error();
+        return EUV_OK;
     } catch (...) {
         return EUV_ERR_INTERNAL;
     }

@@ -59,7 +59,10 @@ void test_version() {
     euv_destroy(handle);
 }
 
-void test_simulate_placeholder() {
+void test_simulate_imaging() {
+    // PR1-09: simulate is no longer a placeholder -- it runs the teaching-scale
+    // Hopkins imaging chain and returns an aerial-image summary. The full
+    // sample array is exported through euv_field("aerial", ...), not JSON.
     const int32_t handle = euv_create();
     CHECK(handle >= 0);
     if (handle < 0) {
@@ -76,14 +79,17 @@ void test_simulate_placeholder() {
     CHECK(document.get_bool("ok", false));
     const EuvJson result = document.at("result");
     CHECK(result.is_object());
-    CHECK(result.get_string("status") == "placeholder");
-    CHECK(result.get_string("fidelity_level") == "L0");
+    CHECK(result.get_string("status") == "ok");
+    CHECK(!result.get_string("fidelity_level").empty());
+    CHECK(result.get_int("width", 0) > 0);
+    CHECK(result.get_int("height", 0) > 0);
+    const EuvJson aerial = result.at("aerial");
+    CHECK(aerial.is_object());
+    CHECK(aerial.get_double("min", -1.0) >= 0.0);
+    CHECK(aerial.get_double("max", -1.0) >= 0.0);
     const EuvJson notes = result.at("notes");
     CHECK(notes.raw().is_array());
     CHECK(!notes.raw().empty());
-    if (!notes.raw().empty()) {
-        CHECK(notes.raw()[0].get<std::string>() == "physics not implemented; PR1+");
-    }
     CHECK(last_error_copy(handle).empty());
 
     euv_destroy(handle);
@@ -135,7 +141,7 @@ void test_pr0_03_regressions() {
 
 int main() {
     test_version();
-    test_simulate_placeholder();
+    test_simulate_imaging();
     test_simulate_missing_config();
     test_pr0_03_regressions();
 

@@ -46,6 +46,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/physics/Mask.cpp
     core/src/physics/Pupil.cpp
     core/src/physics/Imaging.cpp
+    core/src/api/FieldStore.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -89,6 +90,7 @@ set(EUVLAB_TESTS
     test_mask
     test_pupil
     test_imaging
+    test_field
 )
 foreach(test_name IN LISTS EUVLAB_TESTS)
     add_executable(${test_name} core/tests/${test_name}.cpp)

@@ -7,6 +7,8 @@
  * Callers of the C ABI never see this type and never own the pointer.
  */
 
+#include "FieldStore.h"
+
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -32,8 +34,14 @@ public:
     void cancel() noexcept { cancel_requested_.store(true); }
     bool is_cancelled() const noexcept { return cancel_requested_.load(); }
 
+    // PR1-09: named snapshots exported via euv_field(). execute() clears
+    // this store before dispatching every command.
+    EuvFieldStore& field_store() noexcept { return field_store_; }
+    const EuvFieldStore& field_store() const noexcept { return field_store_; }
+
 private:
     std::string last_error_;
     std::string last_result_;
     std::atomic<bool> cancel_requested_{false};
+    EuvFieldStore field_store_;
 };
