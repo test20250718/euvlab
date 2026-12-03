@@ -2,9 +2,11 @@
 #
 # Two build tracks are intentionally kept (ADR-09 / risk table in 实现规划-v0.1.md):
 #   1. CMake (this file) - primary track; used by CI with a Visual Studio generator.
-#   2. scripts/build_msvc.ps1 - standalone manual MSVC track for this machine,
-#      where CMake may fail to auto-detect MSVC (vcvars64.bat is unavailable because
-#      reg.exe is disabled in the sandbox).
+#      On the local sandbox, use scripts/build_cmake.ps1, which clears the
+#      lower-case proxy variables that otherwise make MSBuild fail CL.exe with
+#      MSB6001 (CMake then misreports "no CMAKE_CXX_COMPILER").
+#   2. scripts/build_msvc.ps1 - standalone manual MSVC track (sets INCLUDE/LIB
+#      by hand); kept as an independent fallback, not because MSVC is missing.
 #
 # Usage (from repository root):
 #   cmake -S . -B build

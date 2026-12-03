@@ -54,7 +54,7 @@ powershell -ExecutionPolicy Bypass -File scripts\acceptance_pr0.ps1
 
 ## 3. 已知风险与兜底
 
-- **本机 CMake 检测不到 MSVC**：沙箱禁止 `reg.exe`，CMake 的 Visual Studio 探测器无法定位 MSVC，故本机走 `scripts/build_msvc.ps1` 手工设置 `INCLUDE/LIB` 的独立构建轨；该轨已产出 DLL、CLI 与 5 个 C++ 测试并全部通过。这是本机环境限制，不代表 CMake 配置本身失效。
+- **本机 CMake 一度报"No CMAKE_CXX_COMPILER"（已定位并修复，2026-12-03）**：初判为"沙箱检测不到 MSVC"，实为误判。真实根因是沙箱注入了大小写重复的代理变量（`HTTP_PROXY`/`http_proxy`、`HTTPS_PROXY`/`https_proxy`、`NO_PROXY`/`no_proxy`），Windows 下 .NET 的 `ProcessStartInfo` 环境字典大小写不敏感，MSBuild 启动 CL.exe 做编译器识别时抛 `MSB6001 / System.ArgumentException: 已添加项`，CMake 因而误报找不到编译器。MSVC 本身完整安装（vswhere 可定位到 `D:\Program Files\Microsoft Visual Studio\2022\Community`，编译器 19.44.35228.0）。修复：用 .NET API 清除小写代理变量（置空串无效，空键仍冲突），已固化为 `scripts/build_cmake.ps1`；实测 CMake configure/build/ctest 全绿 5/5。`scripts/build_msvc.ps1` 手工轨仍然保留，两条路径都可用。
 - **CI 兜底**：`.github/workflows/ci.yml` 在 `windows-latest` 上用 `ilammy/msvc-dev-cmd@v1` 配置 MSVC x64，再执行 `cmake -S . -B build -G "Visual Studio 17 2022" -A x64`、`cmake --build build --config Release`、`ctest --test-dir build -C Release --output-on-failure`；Rust job 用 `dtolnay/rust-toolchain@stable` 执行 `cargo build` / `cargo test`。CI 未设置 `EUV_DLL_PATH`，FFI 冒烟测试按设计跳过（本地验收脚本已显式设置并跑通）。
 - **沙箱新 exe 执行限制**：工作区 `target/` 或 `build_manual/` 下新生成的可执行文件可能被执行策略拒绝；验收脚本把 exe 拷到系统临时目录运行，`CARGO_TARGET_DIR` 也指向系统临时目录。
 - **PowerShell 环境冲突**：本机同时存在 `HTTPS_PROXY` 与 `https_proxy`，`Start-Process` 在 PowerShell 5.1 下会因大小写重复键抛错；验收脚本改用 `&` 调用 + 文件重定向，可在本机稳定复现。
