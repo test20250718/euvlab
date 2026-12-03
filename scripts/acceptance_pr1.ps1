@@ -145,8 +145,11 @@ try {
                          '-SdkRoot', $SdkRoot, '-Cargo', $Cargo) `
             -WorkDir $repo
         $buildOk = $b.ExitCode -eq 0
-        $buildLogPass = ($b.All -match 'All\s+14\s+C\+\+ tests passed\.')
-        $buildLogNote = if ($buildLogPass) { "build log: $($Matches[0])" } else { 'build log missing the 14/14 test summary' }
+        # PR1 acceptance re-runs the 14 PR1-era tests explicitly below. The
+        # build log may report more tests once PR2+ cards are added, so accept
+        # any count here and let the explicit 14-test loop be authoritative.
+        $buildLogPass = ($b.All -match 'All\s+\d+\s+C\+\+ tests passed\.')
+        $buildLogNote = if ($buildLogPass) { "build log: $($Matches[0])" } else { 'build log missing the all-tests-passed summary' }
         if (-not $buildOk) {
             Write-Host "    build_msvc.ps1 exit=$($b.ExitCode)"
             Write-Host (($b.All -split "`n" | Select-Object -Last 14) -join "`n")

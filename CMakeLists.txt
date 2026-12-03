@@ -47,6 +47,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/physics/Pupil.cpp
     core/src/physics/Imaging.cpp
     core/src/api/FieldStore.cpp
+    core/src/physics/Resist.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -91,6 +92,7 @@ set(EUVLAB_TESTS
     test_pupil
     test_imaging
     test_field
+    test_dill
 )
 foreach(test_name IN LISTS EUVLAB_TESTS)
     add_executable(${test_name} core/tests/${test_name}.cpp)
