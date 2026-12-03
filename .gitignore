@@ -1,0 +1,57 @@
+# ===== C++ / CMake 构建产物 =====
+build/
+build_manual/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+install_manifest.txt
+CTestTestfile.cmake
+Testing/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.exp
+*.pdb
+*.ilk
+*.idb
+*.tlog
+*.pch
+*.gch
+
+# ===== Rust 产物 =====
+target/
+
+# ===== 编辑器 / IDE 临时文件 =====
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.sublime-workspace
+*.code-workspace
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== Python 缓存 =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+env/
+
+# ===== 日志与临时文件 =====
+*.log
+*.tmp
+*.bak
+*.orig
