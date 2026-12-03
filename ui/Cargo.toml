@@ -1,0 +1,10 @@
+[package]
+name = "euvlab-ui"
+version = "0.1.0"
+edition = "2021"
+
+# PR0-08: minimal eframe shell + libloading FFI wrapper.
+# Only the two dependencies required by this card are declared.
+[dependencies]
+eframe = "0.31"
+libloading = "0.8"
