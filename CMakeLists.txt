@@ -44,6 +44,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/physics/Source.cpp
     core/src/physics/Illumination.cpp
     core/src/physics/Mask.cpp
+    core/src/physics/Pupil.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -85,6 +86,7 @@ set(EUVLAB_TESTS
     test_source
     test_illumination
     test_mask
+    test_pupil
 )
 foreach(test_name IN LISTS EUVLAB_TESTS)
     add_executable(${test_name} core/tests/${test_name}.cpp)
