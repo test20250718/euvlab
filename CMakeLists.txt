@@ -53,6 +53,8 @@ set(EUVLAB_CORE_SOURCES
     core/src/physics/Develop.cpp
     core/src/physics/Metrology.cpp
     core/src/physics/Metrics.cpp
+    core/src/api/Commands/Sweep.cpp
+    core/src/api/Commands/ProcessWindow.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -103,6 +105,7 @@ set(EUVLAB_TESTS
     test_develop
     test_metrology
     test_metrics
+    test_process_window
 )
 foreach(test_name IN LISTS EUVLAB_TESTS)
     add_executable(${test_name} core/tests/${test_name}.cpp)
