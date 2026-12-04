@@ -1,35 +1,42 @@
-//! PR3-01: Rust project structure layering for EUV Lab.
+//! EUV Lab: Rust / eframe 入口。
 //!
-//! The verified PR0-08 behaviour is preserved: load the DLL through
-//! `ffi::EuvKernel`, show the kernel version in the window, and show a
-//! readable in-app error when the DLL is missing. Panels, rendering and
-//! worker logic remain in their own skeleton modules for later cards.
+//! PR0-08 的 DLL 路径解析与错误展示保持不变；PR3-03 在此接入后台任务队列：
+//! UI 线程只提交作业、轮询事件、取消，实际 kernel.exec 在 worker 线程执行。
+//! 参数面板与渲染逻辑留待 PR3-04/05。
 
 mod app;
 mod ffi;
 mod panels;
 mod render;
 
+use app::{JobKind, JobRequest, TaskQueue};
 use eframe::egui;
 use ffi::EuvKernel;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn main() -> eframe::Result<()> {
     let dll_path = resolve_dll_path();
 
-    // Load at startup and keep the outcome as data for the UI. Any failure is
-    // rendered as text; it never panics or aborts the application.
-    let kernel_status: Result<String, String> = match EuvKernel::load(&dll_path) {
-        Ok(kernel) => match kernel.kernel_version() {
-            Ok(version) => Ok(version),
-            Err(e) => Err(e),
-        },
-        Err(e) => Err(e),
-    };
+    // 保留 Arc<EuvKernel>：worker 线程与 UI 的 cancel() 共享同一内核实例。
+    // 加载失败时 kernel 为 None，TaskQueue 也为 None，UI 禁用按钮并显示原因。
+    let (kernel_status, kernel): (Result<String, String>, Option<Arc<EuvKernel>>) =
+        match EuvKernel::load(&dll_path) {
+            Ok(kernel) => {
+                let status = match kernel.kernel_version() {
+                    Ok(version) => Ok(version),
+                    Err(e) => Err(e),
+                };
+                (status, Some(Arc::new(kernel)))
+            }
+            Err(e) => (Err(e), None),
+        };
+
+    let task_queue = kernel.map(TaskQueue::new);
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("EUV Lab · PR0-08 内核加载")
+            .with_title("EUV Lab · 后台任务队列 (PR3-03)")
             .with_inner_size([720.0, 420.0]),
         ..Default::default()
     };
@@ -41,6 +48,9 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(EuvLabApp {
                 dll_path,
                 kernel_status,
+                task_queue,
+                next_job_id: 1,
+                submit_error: None,
             }))
         }),
     )
@@ -49,12 +59,22 @@ fn main() -> eframe::Result<()> {
 struct EuvLabApp {
     dll_path: PathBuf,
     kernel_status: Result<String, String>,
+    task_queue: Option<TaskQueue>,
+    next_job_id: u64,
+    submit_error: Option<String>,
 }
 
 impl eframe::App for EuvLabApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 每帧排空 worker 事件；用带延迟的重绘避免空闲时 CPU 空转，
+        // 同时保证后台事件在约 50 ms 内反映到界面。
+        if let Some(queue) = self.task_queue.as_mut() {
+            let _ = queue.poll();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("EUV Lab — Rust / eframe 空壳 (PR0-08)");
+            ui.heading("EUV Lab — 后台任务队列 (PR3-03)");
             ui.separator();
 
             ui.label(format!("内核 DLL：{}", self.dll_path.display()));
@@ -75,7 +95,50 @@ impl eframe::App for EuvLabApp {
             }
 
             ui.separator();
-            ui.label("本界面仅验证 FFI 链路；参数面板、渲染与物理逻辑将在 PR3+ 实现。");
+            ui.heading("任务");
+            match self.task_queue.as_mut() {
+                Some(queue) => {
+                    if ui.button("运行 version").clicked() {
+                        let job = JobRequest {
+                            id: self.next_job_id,
+                            kind: JobKind::Simulate,
+                            json: "{\"cmd\":\"version\"}".to_string(),
+                        };
+                        self.next_job_id = self.next_job_id.wrapping_add(1);
+                        match queue.submit(job) {
+                            Ok(()) => self.submit_error = None,
+                            Err(e) => self.submit_error = Some(e),
+                        }
+                    }
+                    if ui.button("取消").clicked() {
+                        queue.cancel();
+                        self.submit_error = None;
+                    }
+                    ui.label(format!("任务状态：{}", queue.status()));
+                    match queue.last_result() {
+                        Some(json) => {
+                            ui.label(format!("最近结果：{}", json));
+                        }
+                        None => {
+                            ui.label("最近结果：（无）");
+                        }
+                    }
+                }
+                None => {
+                    ui.add_enabled(false, egui::Button::new("运行 version"));
+                    ui.add_enabled(false, egui::Button::new("取消"));
+                    ui.label("任务队列不可用：内核 DLL 加载失败，按钮已禁用。");
+                }
+            }
+            if let Some(err) = &self.submit_error {
+                ui.colored_label(
+                    egui::Color32::from_rgb(200, 60, 60),
+                    format!("提交失败：{}", err),
+                );
+            }
+
+            ui.separator();
+            ui.label("长任务在 worker 线程执行；取消是队列级/协作式，不强制中断 C 调用。");
         });
     }
 }
