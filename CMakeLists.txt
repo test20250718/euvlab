@@ -59,6 +59,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/io/MeasurementCsv.cpp
     core/src/calib/LmFit.cpp
     core/src/calib/Uncertainty.cpp
+    core/src/calib/DeviationReport.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -117,6 +118,7 @@ set(EUVLAB_TESTS
     test_fit_compare
     test_lm_fit
     test_uncertainty
+    test_deviation_report
     test_cli_fullchain
 )
 
