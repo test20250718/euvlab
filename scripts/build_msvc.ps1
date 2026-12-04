@@ -24,7 +24,7 @@
          test_field / test_dill / test_stochastics / test_peb / test_develop /
          test_metrology / test_metrics / test_process_window / test_mask_io /
          test_measurement_csv / test_fit_compare / test_lm_fit / test_uncertainty /
-         test_deviation_report / test_no_data_mode)
+         test_deviation_report / test_no_data_mode / test_synthetic_regression)
       - rust-target\      : Rust build output when UI build is enabled
 
     Sandbox note: when a build-script/test binary cannot execute from the
@@ -185,11 +185,16 @@ try {
         'test_dill', 'test_stochastics', 'test_peb', 'test_develop', 'test_metrology',
         'test_metrics', 'test_process_window', 'test_mask_io', 'test_measurement_csv',
         'test_fit_compare', 'test_lm_fit', 'test_uncertainty',
-        'test_deviation_report', 'test_no_data_mode', 'test_cli_fullchain'
+        'test_deviation_report', 'test_no_data_mode', 'test_synthetic_regression',
+        'test_cli_fullchain'
     )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"
-        Invoke-BuildStep "build $name.exe" $cl ($common + @((Join-Path $repo "core\tests\$name.cpp")) + $coreObjects + @("/Fe:$exe"))
+        $sourceRel = "core\tests\$name.cpp"
+        if ($name -eq 'test_synthetic_regression') {
+            $sourceRel = "core\tests\calib\$name.cpp"
+        }
+        Invoke-BuildStep "build $name.exe" $cl ($common + @((Join-Path $repo $sourceRel)) + $coreObjects + @("/Fe:$exe"))
     }
 
     # PR2-09 red lines: self-contained exe compiling the physics/commands TUs

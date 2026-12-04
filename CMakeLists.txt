@@ -148,6 +148,16 @@ foreach(test_name IN LISTS EUVLAB_TESTS)
     )
 endforeach()
 
+# PR4-08: synthetic regression sits in core/tests/calib/, not the flat test dir.
+add_executable(test_synthetic_regression
+    core/tests/calib/test_synthetic_regression.cpp)
+target_link_libraries(test_synthetic_regression PRIVATE euv_core)
+add_test(
+    NAME test_synthetic_regression
+    COMMAND test_synthetic_regression
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
 # Optional Rust UI track (opt-in; OFF keeps CI free of a cargo dependency).
 if(EUVLAB_BUILD_UI)
     find_program(CARGO_EXECUTABLE cargo)
