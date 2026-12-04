@@ -24,7 +24,8 @@
          test_field / test_dill / test_stochastics / test_peb / test_develop /
          test_metrology / test_metrics / test_process_window / test_mask_io /
          test_measurement_csv / test_fit_compare / test_lm_fit / test_uncertainty /
-         test_deviation_report / test_no_data_mode / test_synthetic_regression)
+         test_deviation_report / test_no_data_mode / test_synthetic_regression /
+         test_timeline)
       - rust-target\      : Rust build output when UI build is enabled
 
     Sandbox note: when a build-script/test binary cannot execute from the
@@ -130,6 +131,7 @@ try {
         "/I`"$repo\core\src\physics`"",
         "/I`"$repo\core\src\io`"",
         "/I`"$repo\core\src\calib`"",
+        "/I`"$repo\core\src\dynamics`"",
         "/I`"$repo\3rdparty`""
     )
 
@@ -159,7 +161,8 @@ try {
         'core\src\io\MeasurementCsv.cpp',
         'core\src\calib\LmFit.cpp',
         'core\src\calib\Uncertainty.cpp',
-        'core\src\calib\DeviationReport.cpp'
+        'core\src\calib\DeviationReport.cpp',
+        'core\src\dynamics\Timeline.cpp'
     )
     $coreObjects = @()
     foreach ($source in $coreSources) {
@@ -186,7 +189,7 @@ try {
         'test_metrics', 'test_process_window', 'test_mask_io', 'test_measurement_csv',
         'test_fit_compare', 'test_lm_fit', 'test_uncertainty',
         'test_deviation_report', 'test_no_data_mode', 'test_synthetic_regression',
-        'test_cli_fullchain'
+        'test_timeline', 'test_cli_fullchain'
     )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"

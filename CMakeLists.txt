@@ -60,6 +60,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/calib/LmFit.cpp
     core/src/calib/Uncertainty.cpp
     core/src/calib/DeviationReport.cpp
+    core/src/dynamics/Timeline.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -69,6 +70,7 @@ set(EUVLAB_INCLUDE_DIRS
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/physics
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/io
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/calib
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/src/dynamics
     ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty
 )
 
@@ -120,6 +122,7 @@ set(EUVLAB_TESTS
     test_uncertainty
     test_deviation_report
     test_no_data_mode
+    test_timeline
     test_cli_fullchain
 )
 
