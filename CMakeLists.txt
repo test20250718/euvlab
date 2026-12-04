@@ -67,6 +67,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/dynamics/Faults.cpp
     core/src/device/DeviceSchema.cpp
     core/src/device/DeviceGeometry.cpp
+    core/src/device/DeviceLayout.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -137,6 +138,7 @@ set(EUVLAB_TESTS
     test_scenario_command
     test_device_contract
     test_device_geometry
+    test_device_layout
     test_cli_fullchain
 )
 
