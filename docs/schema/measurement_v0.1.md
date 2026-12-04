@@ -6,7 +6,7 @@
 
 ## 文件约定
 
-- 编码：UTF-8；行尾：LF 或 CRLF 均可。
+- 编码：UTF-8；行尾：LF 或 CRLF 均可。允许文本开头有一个 UTF-8 BOM（`EF BB BF`）；它只作为编码标记剥离，不作为表头字段。
 - 第一行为表头；整行 `#` 注释与空行可出现在表头前、表头后或数据行之间，解析时跳过。
 - 解析器：`core/src/io/MeasurementCsv.{h,cpp}`，C++17 自研，无第三方依赖。
 - 写出的 CSV 首两行为说明注释，包含 `fidelity_level=teaching_v0.1` 与 `non-engineering-grade`，并写明教学级 L0、非工程级及客户实测数据的使用限制。

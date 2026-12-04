@@ -112,6 +112,34 @@ void test_roundtrip() {
     std::printf("CSV round-trip: 3 points, 6 fields compared exactly\n");
 }
 
+void test_utf8_bom() {
+    const std::string bom("\xEF\xBB\xBF", 3u);
+    const std::string row = "30,0,18,0.5,10,client_A";
+
+    EuvMeasurementSet out;
+    std::string error;
+    CHECK(EuvMeasurementCsv::parse(bom + kHeader + "\n" + row + "\n",
+                                   out, &error));
+    CHECK(error.empty());
+    CHECK(out.points.size() == 1u);
+    if (out.points.size() == 1u) {
+        CHECK(same_point(out.points[0],
+                         make_point(30.0, 0.0, 18.0, 0.5, 10, "client_A")));
+    }
+
+    // BOM 后先出现注释行时也必须能找到表头。
+    out.points.clear();
+    error.clear();
+    CHECK(EuvMeasurementCsv::parse(
+        bom + "# euvlab measurement schema v0.1\n" + kHeader + "\n" + row +
+            "\n",
+        out, &error));
+    CHECK(error.empty());
+    CHECK(out.points.size() == 1u);
+
+    std::printf("UTF-8 BOM: leading BOM accepted before header/comment\n");
+}
+
 void test_invalid_inputs() {
     expect_reject("empty file", "");
     expect_reject("empty header",
@@ -226,6 +254,7 @@ void test_file_roundtrip() {
 
 int main() {
     test_roundtrip();
+    test_utf8_bom();
     test_invalid_inputs();
     test_comments_and_crlf();
     test_file_roundtrip();

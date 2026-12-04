@@ -263,7 +263,17 @@ bool EuvMeasurementCsv::parse(const std::string& text, EuvMeasurementSet& out,
     out.points.clear();
     set_error(error, "");
 
-    std::istringstream in(text);
+    // Excel 等工具导出的 UTF-8 CSV 常带 BOM；它属于编码标记而非表头字段。
+    // 只剥离文本开头的一个 BOM，正文中的 0xEF 0xBB 0xBF 仍按普通字段校验。
+    std::string body = text;
+    if (body.size() >= 3u &&
+        static_cast<unsigned char>(body[0]) == 0xEFu &&
+        static_cast<unsigned char>(body[1]) == 0xBBu &&
+        static_cast<unsigned char>(body[2]) == 0xBFu) {
+        body.erase(0, 3u);
+    }
+
+    std::istringstream in(body);
     std::string line;
     int line_no = 0;
     bool header_seen = false;
