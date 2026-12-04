@@ -25,6 +25,10 @@
 #include "Peb.h"
 #include "Resist.h"
 #include "Timeline.h"
+#include "DeviceSchema.h"
+#include "DeviceLayout.h"
+#include "DeviceRayTrace.h"
+#include "DeviceTimeline.h"
 
 #include "MeasurementCsv.h"
 
@@ -38,6 +42,7 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -1183,6 +1188,93 @@ int32_t command_scenario(EuvSession& session, const std::string& request,
     return EUV_OK;
 }
 
+/*
+ * PR6-06：`device_view` 命令接线。教学级 L0 / 非工程级；只组装 PR6-01~05
+ * 的教学结果，不改 C ABI、不改 EuvField、不改既有命令语义。
+ * 每次请求都重新 build_layout + trace_rays：DeviceTimeline 会原地修改
+ * layout 与 trace，复用已施加过时序的对象会破坏可复现性。
+ */
+const char kDeviceViewTeachingNote[] =
+    "2D front view XZ; du/tu are teaching-scale abstract units";
+
+int32_t command_device_view(EuvSession& session, const std::string& request,
+                            std::string& out_body) {
+    const auto fail = [&session](const std::string& detail) -> int32_t {
+        session.set_last_error(std::string("device_view: ") +
+                               (detail.empty() ? std::string("invalid request")
+                                               : detail));
+        return EUV_ERR_INVALID_ARG;
+    };
+
+    const nlohmann::json root = nlohmann::json::parse(request, nullptr, false);
+    if (root.is_discarded()) {
+        return fail("malformed request JSON");
+    }
+
+    EuvDeviceViewRequest view_request;
+    std::string error;
+    if (euv_device_view_validate_request(root, &view_request, &error) !=
+        EuvDeviceViewStatus::Ok) {
+        return fail(error);
+    }
+    const nlohmann::json* config =
+        view_request.has_config ? &root.at("config") : nullptr;
+    if (config != nullptr && !config->is_object()) {
+        return fail("字段 config 必须是 JSON 对象");
+    }
+
+    EuvDeviceLayout layout;
+    if (!euv_device_build_layout(config, &layout, &error)) {
+        return fail(error);
+    }
+    EuvDeviceTraceResult trace;
+    if (!euv_device_trace_rays(layout,
+                               static_cast<double>(view_request.ray_count),
+                               config, &trace, &error)) {
+        return fail(error);
+    }
+    EuvDeviceAnimation animation;
+    if (!euv_device_apply_timeline(view_request.time_tu, view_request.seed,
+                                   view_request.fault, &layout, &trace,
+                                   &animation, &error)) {
+        return fail(error);
+    }
+
+    const nlohmann::json layout_json =
+        nlohmann::json::parse(euv_device_layout_to_json(layout), nullptr, false);
+    const nlohmann::json trace_json =
+        nlohmann::json::parse(euv_device_trace_to_json(trace), nullptr, false);
+    const nlohmann::json animation_json =
+        nlohmann::json::parse(euv_device_animation_to_json(animation), nullptr,
+                              false);
+    if (layout_json.is_discarded() || trace_json.is_discarded() ||
+        animation_json.is_discarded()) {
+        // 内部序列化失败属于实现错误，交给 execute() 的 catch 映射为 INTERNAL。
+        throw std::runtime_error("device_view: internal JSON serialization failed");
+    }
+
+    // 固定字段顺序 + nlohmann 固定键序输出；同请求逐字节可复现。
+    // notes 由 execute() 的响应信封统一注入，body 内不重复。
+    std::ostringstream body;
+    body << "{\"status\":\"ok\""
+         << ",\"fidelity_level\":\"teaching_v0.1\""
+         << ",\"teaching_scale\":true"
+         << ",\"non_engineering_grade\":true"
+         << ",\"plane\":\"XZ\""
+         << ",\"units\":\"du\""
+         << ",\"time_tu\":" << json_number17(view_request.time_tu)
+         << ",\"seed\":" << view_request.seed
+         << ",\"fault\":" << json_string(view_request.fault)
+         << ",\"components\":" << layout_json.at("components").dump()
+         << ",\"mapping\":" << layout_json.at("mapping").dump()
+         << ",\"rays\":" << trace_json.at("rays").dump()
+         << ",\"hits\":" << trace_json.at("hits").dump()
+         << ",\"metrics\":" << trace_json.at("metrics").dump()
+         << ",\"animation\":" << animation_json.dump() << '}';
+    out_body = body.str();
+    return EUV_OK;
+}
+
 const EuvCommandEntry kCommands[] = {
     {"version", &command_version},
     {"simulate", &command_simulate},
@@ -1190,7 +1282,8 @@ const EuvCommandEntry kCommands[] = {
     {"process_window", &command_process_window},
     {"fit_compare", &command_fit_compare},
     {"calibration_status", &command_calibration_status},
-    {"scenario", &command_scenario}
+    {"scenario", &command_scenario},
+    {"device_view", &command_device_view}
 };
 
 EuvCommandHandler find_command(const std::string& name) {
@@ -1273,7 +1366,10 @@ int32_t EuvSession::execute(const char* json) {
                 : command == "scenario"
                       ? std::vector<std::string>{kTeachingNote,
                                                  kScenarioTeachingNote}
-                      : std::vector<std::string>();
+                      : command == "device_view"
+                            ? std::vector<std::string>{
+                                  kTeachingNote, kDeviceViewTeachingNote}
+                            : std::vector<std::string>();
         set_last_result(EuvResult::success(reply, notes));
         return status;
     } catch (...) {

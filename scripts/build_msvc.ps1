@@ -28,7 +28,7 @@
          test_timeline / test_stage_sync / test_dose_loop / test_drift /
          test_faults / test_scenario_command / test_device_contract /
          test_device_geometry / test_device_layout / test_device_ray_trace /
-         test_device_timeline / test_cli_fullchain)
+         test_device_timeline / test_device_view_command / test_cli_fullchain)
       - rust-target\      : Rust build output when UI build is enabled
 
     Sandbox note: when a build-script/test binary cannot execute from the
@@ -205,7 +205,8 @@ try {
         'test_timeline', 'test_stage_sync', 'test_dose_loop', 'test_drift',
         'test_faults', 'test_scenario_command', 'test_device_contract',
         'test_device_geometry', 'test_device_layout',
-        'test_device_ray_trace', 'test_device_timeline', 'test_cli_fullchain'
+        'test_device_ray_trace', 'test_device_timeline',
+        'test_device_view_command', 'test_cli_fullchain'
     )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"

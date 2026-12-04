@@ -143,6 +143,7 @@ set(EUVLAB_TESTS
     test_device_layout
     test_device_ray_trace
     test_device_timeline
+    test_device_view_command
     test_cli_fullchain
 )
 
