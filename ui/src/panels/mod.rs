@@ -7,6 +7,7 @@ pub mod fit_compare;
 pub mod metrics;
 pub mod params;
 pub mod scenarios;
+pub mod timeline;
 
 #[allow(unused_imports)]
 pub use bossung::{
@@ -29,4 +30,9 @@ pub use params::{
 #[allow(unused_imports)]
 pub use scenarios::{
     parse_sweep_result_json, scenario_matches, Scenario, ScenarioPanel, SweepResult, SweepSpec,
+};
+#[allow(unused_imports)]
+pub use timeline::{
+    parse_scenario_json, ScenarioData, ScenarioEvent, ScenarioSample, TimelineData,
+    TimelineTraceEvent, TimelineView, TIMELINE_NOTICE,
 };

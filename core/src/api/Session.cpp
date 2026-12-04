@@ -19,10 +19,12 @@
 #include "Commands/ProcessWindow.h"
 #include "Commands/Sweep.h"
 #include "Develop.h"
+#include "Faults.h"
 #include "Metrology.h"
 #include "Metrics.h"
 #include "Peb.h"
 #include "Resist.h"
+#include "Timeline.h"
 
 #include "MeasurementCsv.h"
 
@@ -895,13 +897,300 @@ int32_t command_process_window(EuvSession& session,
     return EUV_OK;
 }
 
+/*
+ * PR5-06: `scenario` is the PR5 command already listed in 实现规划-v0.1.md §3.3.
+ * It activates that JSON protocol only; the frozen C ABI and EuvField are
+ * unchanged, and no field snapshot is exported. All numbers below are
+ * teaching-assumption (source="assumption") model outputs, not engineering
+ * truth; tu is an abstract teaching time unit, not physical seconds.
+ */
+const char kScenarioTeachingNote[] =
+    "教学级 L0 / 非工程级：scenario 故障与时间轴回放均为教学假设"
+    "（source=assumption）模型；tu 不绑定物理秒；不声明物理精度等级，"
+    "不作为工程判断依据。";
+
+/*
+ * 回放是 UI 面板驱动的教学演示：样本数与 JSON 结果都留在界面可承受范围内。
+ * 单纯按 size_t 上限接受 sample_count 会让恶意/误输入触发巨量 reserve，
+ * 因此命令层显式封顶；PR5-05 的 Faults 模块本身不设这个 UI 回放上限。
+ */
+constexpr std::size_t kMaxScenarioSamples = 4096u;
+
+std::string json_number17(double value) {
+    std::ostringstream stream;
+    stream << std::setprecision(17) << (std::isfinite(value) ? value : 0.0);
+    return stream.str();
+}
+
+/* Strict field readers: absent fields keep the EuvFaultConfig default; a
+ * present field with the wrong JSON type, a negative integer or a non-finite
+ * number is an error instead of a silent fallback. */
+bool scenario_uint_field(const nlohmann::json& config, const char* key,
+                         std::uint64_t max_value, std::uint64_t& out,
+                         std::string& error) {
+    const auto found = config.find(key);
+    if (found == config.end()) {
+        return true;
+    }
+    if (!found->is_number_integer() || found->is_number_float()) {
+        error = std::string("scenario: config.") + key +
+                " must be a JSON integer";
+        return false;
+    }
+    std::uint64_t value = 0u;
+    if (found->is_number_unsigned()) {
+        value = found->get<std::uint64_t>();
+    } else {
+        const std::int64_t signed_value = found->get<std::int64_t>();
+        if (signed_value < 0) {
+            error = std::string("scenario: config.") + key +
+                    " must be a non-negative integer";
+            return false;
+        }
+        value = static_cast<std::uint64_t>(signed_value);
+    }
+    if (value > max_value) {
+        error = std::string("scenario: config.") + key + " is out of range";
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+bool scenario_double_field(const nlohmann::json& config, const char* key,
+                           double& out, std::string& error) {
+    const auto found = config.find(key);
+    if (found == config.end()) {
+        return true;
+    }
+    if (!found->is_number()) {
+        error = std::string("scenario: config.") + key +
+                " must be a finite JSON number";
+        return false;
+    }
+    const double value = found->get<double>();
+    if (!std::isfinite(value)) {
+        error = std::string("scenario: config.") + key +
+                " must be a finite JSON number";
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+int32_t command_scenario(EuvSession& session, const std::string& request,
+                         std::string& out_body) {
+    EuvJson document;
+    if (!EuvJson::try_parse(request, document)) {
+        session.set_last_error("scenario: malformed request JSON");
+        return EUV_ERR_INVALID_ARG;
+    }
+    const nlohmann::json& root = document.raw();
+    if (!root.is_object()) {
+        session.set_last_error("scenario: request JSON must be an object");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    const auto fault_it = root.find("fault");
+    if (fault_it == root.end() || !fault_it->is_string()) {
+        session.set_last_error("scenario: fault must be a non-empty string");
+        return EUV_ERR_INVALID_ARG;
+    }
+    const std::string fault = fault_it->get<std::string>();
+    EuvFaultKind kind = EuvFaultKind::None;
+    if (fault == "none") {
+        kind = EuvFaultKind::None;
+    } else if (fault == "source_power_drop") {
+        kind = EuvFaultKind::SourcePowerDrop;
+    } else if (fault == "stage_desync") {
+        kind = EuvFaultKind::StageDesync;
+    } else if (fault == "contamination_spike") {
+        kind = EuvFaultKind::ContaminationSpike;
+    } else if (fault == "combined") {
+        kind = EuvFaultKind::Combined;
+    } else {
+        session.set_last_error("scenario: unknown fault: " + fault);
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    EuvFaultConfig config;
+    std::string error;
+    const auto config_it = root.find("config");
+    if (config_it != root.end()) {
+        if (!config_it->is_object()) {
+            session.set_last_error("scenario: config must be a JSON object");
+            return EUV_ERR_INVALID_ARG;
+        }
+        const nlohmann::json& cfg = *config_it;
+        std::uint64_t integer_value =
+            static_cast<std::uint64_t>(config.sample_count);
+        if (!scenario_uint_field(cfg, "sample_count",
+                                 static_cast<std::uint64_t>(
+                                     kMaxScenarioSamples),
+                                 integer_value, error)) {
+            session.set_last_error(
+                "scenario: config.sample_count must be in [2, 4096]");
+            return EUV_ERR_INVALID_ARG;
+        }
+        config.sample_count = static_cast<std::size_t>(integer_value);
+        integer_value = static_cast<std::uint64_t>(config.seed);
+        if (!scenario_uint_field(cfg, "seed",
+                                 static_cast<std::uint64_t>(
+                                     std::numeric_limits<std::uint32_t>::max()),
+                                 integer_value, error)) {
+            session.set_last_error(error);
+            return EUV_ERR_INVALID_ARG;
+        }
+        config.seed = static_cast<std::uint32_t>(integer_value);
+
+        if (!scenario_double_field(cfg, "sample_period_tu",
+                                   config.sample_period_tu, error) ||
+            !scenario_double_field(cfg, "source_drop_start",
+                                   config.source_drop_start, error) ||
+            !scenario_double_field(cfg, "source_drop_duration",
+                                   config.source_drop_duration, error) ||
+            !scenario_double_field(cfg, "source_drop_factor",
+                                   config.source_drop_factor, error) ||
+            !scenario_double_field(cfg, "desync_start",
+                                   config.desync_start, error) ||
+            !scenario_double_field(cfg, "desync_duration",
+                                   config.desync_duration, error) ||
+            !scenario_double_field(cfg, "desync_offset",
+                                   config.desync_offset, error) ||
+            !scenario_double_field(cfg, "contamination_spike_start",
+                                   config.contamination_spike_start, error) ||
+            !scenario_double_field(cfg, "contamination_spike_duration",
+                                   config.contamination_spike_duration, error) ||
+            !scenario_double_field(cfg, "contamination_spike_factor",
+                                   config.contamination_spike_factor, error)) {
+            session.set_last_error(error);
+            return EUV_ERR_INVALID_ARG;
+        }
+    }
+
+    // 回放时间轴要求正步长；Faults 允许 period=0，但 Timeline 只接受 step>0。
+    if (!std::isfinite(config.sample_period_tu) ||
+        !(config.sample_period_tu > 0.0)) {
+        session.set_last_error(
+            "scenario: config.sample_period_tu must be finite and > 0 "
+            "(replay timeline requires a positive step)");
+        return EUV_ERR_INVALID_ARG;
+    }
+    if (config.sample_count < 2u) {
+        session.set_last_error("scenario: config.sample_count must be >= 2");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    EuvFaultResult result;
+    std::string fault_error;
+    if (euv_fault_run(config, kind, &result, &fault_error) !=
+        EuvFaultStatus::Ok) {
+        session.set_last_error("scenario: " + fault_error);
+        return EUV_ERR_INVALID_ARG;
+    }
+    for (const EuvFaultEvent& event : result.events) {
+        if (!std::isfinite(event.time) || event.time < 0.0) {
+            session.set_last_error(
+                "scenario: 回放时间轴要求事件时间非负；EuvTimeline 不接受负时间");
+            return EUV_ERR_INVALID_ARG;
+        }
+    }
+
+    EuvTimeline timeline;
+    if (timeline.set_step(config.sample_period_tu) != EuvTimelineStatus::Ok) {
+        session.set_last_error("scenario: cannot set replay timeline step");
+        return EUV_ERR_INVALID_ARG;
+    }
+    for (const EuvFaultEvent& event : result.events) {
+        if (timeline.enqueue(event.id, event.time, event.id) !=
+            EuvTimelineStatus::Ok) {
+            session.set_last_error("scenario: cannot enqueue fault event");
+            return EUV_ERR_INVALID_ARG;
+        }
+    }
+    const double end_time =
+        static_cast<double>(config.sample_count - 1u) * config.sample_period_tu;
+    if (!std::isfinite(end_time)) {
+        session.set_last_error("scenario: replay end_time is not finite");
+        return EUV_ERR_INVALID_ARG;
+    }
+    if (timeline.replay_to(end_time) != EuvTimelineStatus::Ok) {
+        session.set_last_error("scenario: replay timeline failed");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    const std::string script = euv_fault_script_json(config, kind, result);
+    std::ostringstream body;
+    body << "{\"status\":\"ok\""
+         << ",\"fidelity_level\":\"teaching_v0.1\""
+         << ",\"teaching_scale\":true"
+         << ",\"non_engineering_grade\":true"
+         << ",\"scenario\":" << json_string(fault)
+         << ",\"seed\":" << config.seed
+         << ",\"sample_count\":" << config.sample_count
+         << ",\"sample_period_tu\":" << json_number17(config.sample_period_tu)
+         << ",\"end_time\":" << json_number17(end_time)
+         << ",\"events\":[";
+    for (std::size_t i = 0u; i < result.events.size(); ++i) {
+        if (i > 0u) {
+            body << ',';
+        }
+        const EuvFaultEvent& event = result.events[i];
+        body << "{\"id\":" << json_string(event.id)
+             << ",\"time\":" << json_number17(event.time)
+             << ",\"magnitude\":" << json_number17(event.magnitude)
+             << ",\"duration\":" << json_number17(event.duration) << '}';
+    }
+    body << "],\"samples\":[";
+    for (std::size_t i = 0u; i < result.samples.size(); ++i) {
+        if (i > 0u) {
+            body << ',';
+        }
+        const EuvFaultSample& sample = result.samples[i];
+        body << "{\"time\":" << json_number17(sample.time)
+             << ",\"source_power_factor\":"
+             << json_number17(sample.source_power_factor)
+             << ",\"sync_error\":" << json_number17(sample.sync_error)
+             << ",\"transmission_factor\":"
+             << json_number17(sample.transmission_factor)
+             << ",\"source_drop_active\":"
+             << (sample.source_drop_active ? "true" : "false")
+             << ",\"desync_active\":"
+             << (sample.desync_active ? "true" : "false")
+             << ",\"contamination_spike_active\":"
+             << (sample.contamination_spike_active ? "true" : "false")
+             << '}';
+    }
+    body << "],\"timeline\":{\"step_tu\":"
+         << json_number17(timeline.step()) << ",\"end_time\":"
+         << json_number17(end_time) << ",\"processed_events\":[";
+    const std::vector<EuvTimelineEvent>& processed = timeline.processed_events();
+    for (std::size_t i = 0u; i < processed.size(); ++i) {
+        if (i > 0u) {
+            body << ',';
+        }
+        const EuvTimelineEvent& event = processed[i];
+        body << "{\"id\":" << json_string(event.id)
+             << ",\"time\":" << json_number17(event.time)
+             << ",\"sequence\":" << event.sequence
+             << ",\"payload\":" << json_string(event.payload) << '}';
+    }
+    body << "],\"pending_count\":" << timeline.pending_count() << '}'
+         << ",\"script\":" << json_string(script)
+         << ",\"notes\":[" << json_string(kTeachingNote) << ','
+         << json_string(kScenarioTeachingNote) << "]}";
+    out_body = body.str();
+    return EUV_OK;
+}
+
 const EuvCommandEntry kCommands[] = {
     {"version", &command_version},
     {"simulate", &command_simulate},
     {"sweep", &command_sweep},
     {"process_window", &command_process_window},
     {"fit_compare", &command_fit_compare},
-    {"calibration_status", &command_calibration_status}
+    {"calibration_status", &command_calibration_status},
+    {"scenario", &command_scenario}
 };
 
 EuvCommandHandler find_command(const std::string& name) {
@@ -981,7 +1270,10 @@ int32_t EuvSession::execute(const char* json) {
         const std::vector<std::string> notes =
             command == "calibration_status"
                 ? std::vector<std::string>{kTeachingNote, kNoDataTeachingNote}
-                : std::vector<std::string>();
+                : command == "scenario"
+                      ? std::vector<std::string>{kTeachingNote,
+                                                 kScenarioTeachingNote}
+                      : std::vector<std::string>();
         set_last_result(EuvResult::success(reply, notes));
         return status;
     } catch (...) {

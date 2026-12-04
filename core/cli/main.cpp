@@ -23,10 +23,13 @@
 #define EUV_API_EXPORTS
 #include <euv/api.h>
 
+#include <cerrno>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -39,6 +42,9 @@ const int kExitUsage = 2;
 const int kExitInput = 3;
 const int kExitKernel = 4;
 
+// 与内核 scenario 命令的 UI 回放上限一致；拒绝超大样本数，避免误输入造成巨量结果。
+const std::uint64_t kMaxScenarioSamples = 4096u;
+
 void print_usage(FILE* stream) {
     std::fputs(
         "Usage:\n"
@@ -47,6 +53,8 @@ void print_usage(FILE* stream) {
         "  euvcli sweep --config <path> --axis <dose|focus> --from <v> --to <v> --steps <n>\n"
         "  euvcli process-window --config <path>\n"
         "  euvcli calibration-status [--measurements <path>]\n"
+        "  euvcli scenario --fault <none|source_power_drop|stage_desync|contamination_spike|combined>\n"
+        "                  [--script <path>] [--seed <uint32>] [--sample-count <n>] [--period <tu>]\n"
         "  euvcli --help\n"
         "\n"
         "Commands:\n"
@@ -57,6 +65,9 @@ void print_usage(FILE* stream) {
         "  process-window       Fixed 5x5 Bossung grid; JSON includes the CSV.\n"
         "  calibration-status   Check calibration data availability; without\n"
         "                       --measurements: trend-only, no absolute CD prediction.\n"
+        "  scenario             Teaching-scale fault injection + timeline replay;\n"
+        "                       --script embeds a JSON object as scenario.config;\n"
+        "                       --seed/--sample-count/--period override config fields.\n"
         "  --help (or no args)  Show this help.\n"
         "\n"
         "Exit codes:\n"
@@ -139,6 +150,25 @@ bool parse_int_arg(const char* text, int& out) {
         return false;
     }
     out = static_cast<int>(value);
+    return true;
+}
+
+bool parse_uint_arg(const char* text, std::uint64_t& out) {
+    if (text == nullptr || text[0] == '\0') {
+        return false;
+    }
+    for (const char* cursor = text; *cursor != '\0'; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') {
+            return false;
+        }
+    }
+    char* end = nullptr;
+    errno = 0;
+    const unsigned long long value = std::strtoull(text, &end, 10);
+    if (end == text || end == nullptr || *end != '\0' || errno == ERANGE) {
+        return false;
+    }
+    out = static_cast<std::uint64_t>(value);
     return true;
 }
 
@@ -298,6 +328,126 @@ int main(int argc, char** argv) {
             return kExitKernel;
         }
         const ExecReply reply = exec_command(handle, request);
+        euv_destroy(handle);
+        if (reply.status != EUV_OK) {
+            return report_kernel_error(reply);
+        }
+        std::fwrite(reply.json.data(), 1, reply.json.size(), stdout);
+        std::fputc('\n', stdout);
+        return kExitOk;
+    }
+
+    if (command == "scenario") {
+        std::string fault;
+        std::string script_path;
+        bool have_fault = false;
+        bool have_script = false;
+        bool have_seed = false;
+        bool have_count = false;
+        bool have_period = false;
+        std::uint64_t seed = 0u;
+        std::uint64_t sample_count = 0u;
+        double period = 0.0;
+        bool usage_ok = true;
+        for (int i = 2; i < argc; ++i) {
+            const std::string flag(argv[i]);
+            if (i + 1 >= argc) {
+                usage_ok = false;
+                break;
+            }
+            const char* value = argv[++i];
+            if (flag == "--fault" && !have_fault && value[0] != '\0') {
+                fault = value;
+                have_fault = true;
+            } else if (flag == "--script" && !have_script &&
+                       value[0] != '\0') {
+                script_path = value;
+                have_script = true;
+            } else if (flag == "--seed" && !have_seed) {
+                have_seed = parse_uint_arg(value, seed);
+                usage_ok = have_seed;
+            } else if (flag == "--sample-count" && !have_count) {
+                have_count = parse_uint_arg(value, sample_count);
+                usage_ok = have_count;
+            } else if (flag == "--period" && !have_period) {
+                have_period = parse_double_arg(value, period);
+                usage_ok = have_period;
+            } else {
+                usage_ok = false;
+            }
+            if (!usage_ok) {
+                break;
+            }
+        }
+        const bool fault_ok = fault == "none" ||
+                              fault == "source_power_drop" ||
+                              fault == "stage_desync" ||
+                              fault == "contamination_spike" ||
+                              fault == "combined";
+        if (!usage_ok || !have_fault || !fault_ok ||
+            (have_seed && seed > static_cast<std::uint64_t>(
+                                    std::numeric_limits<std::uint32_t>::max())) ||
+            (have_count &&
+             (sample_count < 2u || sample_count > kMaxScenarioSamples)) ||
+            (have_period && (!std::isfinite(period) || !(period > 0.0)))) {
+            std::fprintf(stderr,
+                         "euvcli: usage: euvcli scenario --fault "
+                         "<none|source_power_drop|stage_desync|"
+                         "contamination_spike|combined> [--script <path>] "
+                         "[--seed <uint32>] [--sample-count <n>] "
+                         "[--period <tu>]\n");
+            print_usage(stderr);
+            return kExitUsage;
+        }
+
+        nlohmann::json config = nlohmann::json::object();
+        bool have_config = false;
+        if (have_script) {
+            std::string script;
+            std::string reason;
+            if (!read_whole_file(script_path, script, reason,
+                                 "scenario script file")) {
+                std::fprintf(stderr, "euvcli: %s\n", reason.c_str());
+                return kExitInput;
+            }
+            EuvJson parsed;
+            if (!EuvJson::try_parse(script, parsed) ||
+                !parsed.raw().is_object()) {
+                std::fprintf(stderr,
+                             "euvcli: scenario script file must contain a "
+                             "JSON object: %s\n",
+                             script_path.c_str());
+                return kExitInput;
+            }
+            config = parsed.raw();
+            have_config = true;
+        }
+        // CLI 顶层参数覆盖脚本中的同名字段。
+        if (have_seed) {
+            config["seed"] = seed;
+            have_config = true;
+        }
+        if (have_count) {
+            config["sample_count"] = sample_count;
+            have_config = true;
+        }
+        if (have_period) {
+            config["sample_period_tu"] = period;
+            have_config = true;
+        }
+
+        std::ostringstream request;
+        request << "{\"cmd\":\"scenario\",\"fault\":" << json_string(fault);
+        if (have_config) {
+            request << ",\"config\":" << config.dump();
+        }
+        request << '}';
+        const int32_t handle = euv_create();
+        if (handle < 0) {
+            std::fprintf(stderr, "euvcli: cannot create kernel session\n");
+            return kExitKernel;
+        }
+        const ExecReply reply = exec_command(handle, request.str());
         euv_destroy(handle);
         if (reply.status != EUV_OK) {
             return report_kernel_error(reply);

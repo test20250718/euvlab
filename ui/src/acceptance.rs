@@ -16,8 +16,8 @@ use crate::export::{
 };
 use crate::ffi::{EuvKernel, FieldSnapshot};
 use crate::panels::{
-    parse_metrics_json, parse_sweep_result_json, scenario_matches, BossungData, MetricsData,
-    ParamsPanel, Scenario,
+    parse_metrics_json, parse_scenario_json, parse_sweep_result_json, scenario_matches,
+    BossungData, MetricsData, ParamsPanel, Scenario, TimelineView,
 };
 use crate::render::{cd_from_profile, rgba_from_field};
 use serde_json::Value;
@@ -602,4 +602,65 @@ fn acceptance_pr3_full_loop() {
         "{} DONE；UI 线程 poll 最大耗时={:?}（上限 < {:?}）；sweep 总耗时={:?}（上限 < {:?}）",
         LOOP_MARKER, all_max, POLL_LIMIT, sweep_trace.total, SWEEP_BUDGET
     );
+}
+
+/// PR5-06：真实 CLI 归档与内核/UI 解析的一致性。
+/// 未设置 EUV_DLL_PATH 时直接跳过，避免无 DLL 的 cargo test 挂掉。
+#[test]
+fn timeline_replay_matches_cli_fixture() {
+    let raw = match std::env::var_os("EUV_DLL_PATH") {
+        Some(value) if !value.is_empty() => value,
+        _ => {
+            eprintln!("EUV_DLL_PATH 未设置，跳过 PR5-06 时间轴回放 fixture 验收");
+            return;
+        }
+    };
+    let fixture = include_str!("../../data/examples/cli_outputs/scenario_combined.json");
+    let kernel = match EuvKernel::load(&PathBuf::from(raw)) {
+        Ok(kernel) => kernel,
+        Err(e) => panic!("PR5-06 验收失败：加载内核 DLL 失败：{}", e),
+    };
+    let session = match kernel.session() {
+        Ok(session) => session,
+        Err(e) => panic!("PR5-06 验收失败：创建会话失败：{}", e),
+    };
+    let live_json = match session.exec(r#"{"cmd":"scenario","fault":"combined"}"#) {
+        Ok(json) => json,
+        Err(e) => panic!("PR5-06 验收失败：执行 scenario 失败：{}", e),
+    };
+    let archived: Value = serde_json::from_str(fixture)
+        .unwrap_or_else(|e| panic!("PR5-06 验收失败：CLI 归档不是合法 JSON：{}", e));
+    let live: Value = serde_json::from_str(&live_json)
+        .unwrap_or_else(|e| panic!("PR5-06 验收失败：内核结果不是合法 JSON：{}", e));
+    for key in ["events", "samples", "timeline", "script"] {
+        assert_eq!(
+            archived["result"][key], live["result"][key],
+            "PR5-06 验收失败：CLI 归档与内核结果的 {} 不一致",
+            key
+        );
+    }
+
+    let data = parse_scenario_json(&live_json)
+        .unwrap_or_else(|e| panic!("PR5-06 验收失败：UI 解析内核结果失败：{}", e));
+    assert_eq!(data.events.len(), 3, "combined 应有 3 个故障事件");
+    let mut ids = data
+        .events
+        .iter()
+        .map(|event| event.id.as_str())
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        vec!["contamination_spike", "source_drop", "stage_desync"],
+        "事件 id 集合应为三个固定 tag"
+    );
+    let mut view = TimelineView::default();
+    view.set_data(data);
+    view.select_event(0);
+    let expected = view.data.as_ref().unwrap().events[0].time;
+    assert_eq!(
+        view.current_time, expected,
+        "点击事件 0 后 current_time 应等于该事件 time"
+    );
+    assert_eq!(view.selected_event, Some(0));
 }

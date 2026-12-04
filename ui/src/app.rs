@@ -18,6 +18,8 @@ pub enum JobKind {
     Sweep,
     ProcessWindow,
     FitCompare,
+    /// PR5-06: scenario 回放作业；没有场快照，走既有 Completed/Failed/Cancelled。
+    Scenario,
 }
 
 /// 一次作业请求：调用方给出 id，结果事件按 id 回传。

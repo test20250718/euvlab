@@ -131,6 +131,7 @@ set(EUVLAB_TESTS
     test_dose_loop
     test_drift
     test_faults
+    test_scenario_command
     test_cli_fullchain
 )
 

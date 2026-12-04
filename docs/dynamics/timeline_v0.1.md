@@ -89,3 +89,14 @@
 3. **`step_once` 溢出保持时间**：`step=DBL_MAX` 时首次 `step_once` 成功，第二次因 `next` 非有限返回 `InvalidTime`，`current_time` 必须仍为 `DBL_MAX`，`processed` 不得新增事件。该样例验证运行时边界失败不伪造推进。
 
 三类补充样例均写入 `core/tests/test_timeline.cpp`，与执行者原有测试共同构成 PR5-01 的步长独立性、稳定排序与失败语义证据。
+
+## 11. 与 PR5-06 UI 回放的接线
+
+PR5-06 的 `scenario` 命令复用 PR5-01 的 `EuvTimeline`，不修改本卡任何契约：
+`set_step` 取 `sample_period_tu`，每个故障事件用 `enqueue(id, time, id)` 入队，
+`replay_to((sample_count - 1) * sample_period_tu)` 产生 `processed_events` 与
+`pending_count`。事件仍按 `(time, sequence)` 稳定排序，负时间事件仍在入队前被拒绝。
+UI 只消费结果 JSON，不重新实现调度；回放一致性以真实 CLI 归档
+`data/examples/cli_outputs/scenario_combined.json` 为基准。详见
+`docs/dynamics/timeline_ui_v0.1.md` 与 `ADR-11-scenario-command-变更说明.md`。
+本接线仍是教学级 L0 / 非工程级；`tu` 不绑定物理秒；客户数据不上传。

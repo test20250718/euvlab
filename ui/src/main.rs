@@ -20,9 +20,10 @@ mod acceptance;
 use app::{JobKind, JobRequest, TaskQueue, WorkerEvent};
 use eframe::egui;
 use panels::{
-    parse_fit_compare_json, parse_metrics_json, parse_result_json, parse_sweep_result_json,
-    scenario_matches, BossungData, BossungView, FitCompareData, FitCompareView, MetricsData,
-    MetricsView, ParamsPanel, ScenarioPanel, SweepResult, SweepSpec,
+    parse_fit_compare_json, parse_metrics_json, parse_result_json, parse_scenario_json,
+    parse_sweep_result_json, scenario_matches, BossungData, BossungView, FitCompareData,
+    FitCompareView, MetricsData, MetricsView, ParamsPanel, ScenarioPanel, SweepResult,
+    SweepSpec, TimelineView,
 };
 use ffi::EuvKernel;
 use render::{HeatmapView, ProfileView};
@@ -91,6 +92,8 @@ fn main() -> eframe::Result<()> {
                 fit_compare_error: None,
                 fit_compare_view: FitCompareView::default(),
                 fit_jobs: HashSet::new(),
+                timeline: TimelineView::default(),
+                scenario_jobs: HashSet::new(),
             }))
         }),
     )
@@ -130,6 +133,9 @@ struct EuvLabApp {
     fit_compare_error: Option<String>,
     fit_compare_view: FitCompareView,
     fit_jobs: HashSet<u64>,
+    // PR5-06：时间轴回放面板与它提交的 scenario 作业 id。
+    timeline: TimelineView,
+    scenario_jobs: HashSet<u64>,
 }
 
 impl eframe::App for EuvLabApp {
@@ -237,6 +243,24 @@ impl eframe::App for EuvLabApp {
                     self.fit_compare = None;
                     self.fit_compare_error =
                         Some("fit_compare 已取消，对比数据已清空。".to_string());
+                }
+                // PR5-06：scenario 的终态只更新时间轴回放面板，不取场快照。
+                WorkerEvent::Completed { id, json } if self.scenario_jobs.remove(&id) => {
+                    match parse_scenario_json(&json) {
+                        Ok(data) => self.timeline.set_data(data),
+                        Err(e) => {
+                            self.timeline.load_error =
+                                Some(format!("回放结果解析失败：{}", e));
+                        }
+                    }
+                }
+                WorkerEvent::Failed { id, error } if self.scenario_jobs.remove(&id) => {
+                    self.timeline.load_error =
+                        Some(format!("scenario 回放作业失败：{}", error));
+                }
+                WorkerEvent::Cancelled(id) if self.scenario_jobs.remove(&id) => {
+                    self.timeline.load_error =
+                        Some("scenario 回放已取消。".to_string());
                 }
                 _ => {}
             }
@@ -634,6 +658,41 @@ impl eframe::App for EuvLabApp {
                     }
                     view.ui(ui, data, fit_field);
                 });
+            }
+
+            ui.separator();
+            {
+                // PR5-06：与 fit_compare 面板相同，先拆开不相交字段再进闭包。
+                let timeline = &mut self.timeline;
+                let task_queue = &mut self.task_queue;
+                let next_job_id = &mut self.next_job_id;
+                let scenario_jobs = &mut self.scenario_jobs;
+                let submit_error = &mut self.submit_error;
+                let mut submit = |json: &str| -> Result<(), String> {
+                    let id = *next_job_id;
+                    *next_job_id = next_job_id.wrapping_add(1);
+                    let queue = match task_queue.as_mut() {
+                        Some(queue) => queue,
+                        None => return Err("内核 DLL 加载失败，无法提交回放。".to_string()),
+                    };
+                    let job = JobRequest {
+                        id,
+                        kind: JobKind::Scenario,
+                        json: json.to_string(),
+                    };
+                    match queue.submit(job) {
+                        Ok(()) => {
+                            scenario_jobs.insert(id);
+                            *submit_error = None;
+                            Ok(())
+                        }
+                        Err(e) => {
+                            *submit_error = Some(e.clone());
+                            Err(e)
+                        }
+                    }
+                };
+                ui.collapsing("时间轴回放（PR5-06）", |ui| timeline.ui(ui, &mut submit));
             }
 
             ui.separator();

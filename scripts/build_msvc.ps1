@@ -195,7 +195,7 @@ try {
         'test_fit_compare', 'test_lm_fit', 'test_uncertainty',
         'test_deviation_report', 'test_no_data_mode', 'test_synthetic_regression',
         'test_timeline', 'test_stage_sync', 'test_dose_loop', 'test_drift',
-        'test_faults', 'test_cli_fullchain'
+        'test_faults', 'test_scenario_command', 'test_cli_fullchain'
     )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"
