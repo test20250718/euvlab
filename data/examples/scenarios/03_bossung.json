@@ -1,0 +1,73 @@
+{
+  "id": "03_bossung",
+  "title": "场景三：工艺窗口",
+  "goal": "复现教学级 Bossung 工艺窗口，并核对 DoF 与 EL 指标。",
+  "fidelity_level": "teaching_v0.1",
+  "steps": [
+    "应用参数：把本场景的完整 config 写入参数面板。",
+    "运行 process-window：点击「一键运行」提交工艺窗口作业。",
+    "看 Bossung 曲线：展开 Bossung 面板查看五条剂量曲线与最佳点。",
+    "核对指标：确认 DoF=200 nm、EL=40%，再导出当前配置。"
+  ],
+  "config": {
+    "mode": "teaching",
+    "source": {
+      "shape": "circle",
+      "sigma": 0.3,
+      "dose": 30.0,
+      "wavelength": 13.5
+    },
+    "mask": {
+      "type": "1d_line_space",
+      "pitch": 100.0,
+      "cd": 50.0
+    },
+    "optics": {
+      "na": 0.33,
+      "defocus": 0.0
+    },
+    "resist": {
+      "dill": {
+        "a": 0.001,
+        "b": 0.05,
+        "c": 0.5,
+        "thickness_nm": 30.0
+      },
+      "peb": {
+        "diffusion_nm": 5.0,
+        "reaction_rate": 0.02,
+        "dt": 1.0
+      },
+      "develop": {
+        "threshold": 0.7,
+        "mack_n": 4.0,
+        "mack_m": 0.0,
+        "develop_time": 30.0
+      },
+      "shot_noise": {
+        "enabled": true,
+        "seed": 12345
+      }
+    },
+    "metrology": {
+      "target_cd_nm": 50.0,
+      "cd": {
+        "target_nm": 50.0
+      },
+      "nils": {
+        "threshold": 0.3
+      },
+      "ler": {
+        "seed": 12345,
+        "amplitude_nm": 1.0,
+        "edge_sample_nm": 2.0,
+        "correlation_length_nm": 20.0
+      }
+    }
+  },
+  "command": "process_window",
+  "expected": {
+    "dof_nm": 200,
+    "el_percent": 40
+  }
+}

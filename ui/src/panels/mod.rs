@@ -5,6 +5,7 @@
 pub mod bossung;
 pub mod metrics;
 pub mod params;
+pub mod scenarios;
 
 #[allow(unused_imports)]
 pub use bossung::{
@@ -18,4 +19,8 @@ pub use metrics::{
 #[allow(unused_imports)]
 pub use params::{
     tooltip_text, ParamGroup, ParamSpec, ParamsPanel, DEFAULT_EXPORT_PATH,
+};
+#[allow(unused_imports)]
+pub use scenarios::{
+    parse_sweep_result_json, scenario_matches, Scenario, ScenarioPanel, SweepResult, SweepSpec,
 };

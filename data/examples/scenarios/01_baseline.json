@@ -1,0 +1,77 @@
+{
+  "id": "01_baseline",
+  "title": "场景一：基线仿真",
+  "goal": "在不改代码的前提下复现教学级基线结果，并观察 CD、NILS、EPE、LER 四项指标。",
+  "fidelity_level": "teaching_v0.1",
+  "steps": [
+    "应用参数：把本场景的完整 config 写入参数面板。",
+    "运行 simulate：点击「一键运行」提交基线仿真作业。",
+    "看热图与指标：展开 Aerial 热图、胶轮廓与 CD、指标卡片查看结果。",
+    "导出：在参数面板把当前配置导出为 JSON，便于复现与分享。"
+  ],
+  "config": {
+    "mode": "teaching",
+    "source": {
+      "shape": "circle",
+      "sigma": 0.3,
+      "dose": 30.0,
+      "wavelength": 13.5
+    },
+    "mask": {
+      "type": "1d_line_space",
+      "pitch": 100.0,
+      "cd": 50.0
+    },
+    "optics": {
+      "na": 0.33,
+      "defocus": 0.0
+    },
+    "resist": {
+      "dill": {
+        "a": 0.001,
+        "b": 0.05,
+        "c": 0.5,
+        "thickness_nm": 30.0
+      },
+      "peb": {
+        "diffusion_nm": 5.0,
+        "reaction_rate": 0.02,
+        "dt": 1.0
+      },
+      "develop": {
+        "threshold": 0.7,
+        "mack_n": 4.0,
+        "mack_m": 0.0,
+        "develop_time": 30.0
+      },
+      "shot_noise": {
+        "enabled": true,
+        "seed": 12345
+      }
+    },
+    "metrology": {
+      "target_cd_nm": 50.0,
+      "cd": {
+        "target_nm": 50.0
+      },
+      "nils": {
+        "threshold": 0.3
+      },
+      "ler": {
+        "seed": 12345,
+        "amplitude_nm": 1.0,
+        "edge_sample_nm": 2.0,
+        "correlation_length_nm": 20.0
+      }
+    }
+  },
+  "command": "simulate",
+  "expected": {
+    "metrics": {
+      "cd_nm": 49.80348895,
+      "nils": 8.332517913,
+      "epe_nm": -0.19651105,
+      "ler_3sigma_nm": 3
+    }
+  }
+}

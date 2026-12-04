@@ -510,6 +510,23 @@ fn requires_integer(key: &str) -> bool {
     INTEGER_KEYS.contains(&key) || key == "source.shape" || key == "resist.shot_noise.enabled"
 }
 
+/// 递归收集 JSON 叶子，键名用点号连接，例如 resist.dill.c。
+fn collect_config_entries(value: &Value, prefix: &str, out: &mut Vec<(String, Value)>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{}.{}", prefix, key)
+                };
+                collect_config_entries(child, &path, out);
+            }
+        }
+        _ => out.push((prefix.to_string(), value.clone())),
+    }
+}
+
 impl ParamsPanel {
     pub fn new() -> Self {
         Self::default()
@@ -711,6 +728,64 @@ impl ParamsPanel {
             "config": self.config_value()?,
         });
         serde_json::to_string(&request).map_err(|e| format!("请求序列化失败：{}", e))
+    }
+
+    /// PR3-09：把场景 config 的 key 映射到已有参数。数值走 set_value，
+    /// source.shape 走 set_shape，resist.shot_noise.enabled 走 set_bool；
+    /// 导入或最终校验失败时回滚到导入前的参数状态。
+    pub fn import_config_json(&mut self, text: &str) -> Result<(), String> {
+        let document: Value =
+            serde_json::from_str(text).map_err(|e| format!("场景配置不是合法 JSON：{}", e))?;
+        if !document.is_object() {
+            return Err("场景配置的根节点必须是对象。".to_string());
+        }
+
+        let backup = self.clone();
+        let result = (|| -> Result<(), String> {
+            let mut entries = Vec::new();
+            collect_config_entries(&document, "", &mut entries);
+            for (key, value) in entries {
+                match key.as_str() {
+                    "source.shape" => {
+                        let shape = value.as_str().ok_or_else(|| {
+                            "source.shape 必须是 circle / annulus / dipole 字符串。".to_string()
+                        })?;
+                        self.set_shape(shape)?;
+                    }
+                    "resist.shot_noise.enabled" => {
+                        let enabled = value.as_bool().ok_or_else(|| {
+                            "resist.shot_noise.enabled 必须是布尔值。".to_string()
+                        })?;
+                        self.set_bool(&key, enabled)?;
+                    }
+                    "mode" | "mask.type" => {
+                        if value.as_str().is_none() {
+                            return Err(format!("配置项 {} 必须是字符串。", key));
+                        }
+                    }
+                    _ => {
+                        if self.spec(&key).is_none() {
+                            return Err(format!("场景配置包含未知参数：{}。", key));
+                        }
+                        let number = value
+                            .as_f64()
+                            .ok_or_else(|| format!("配置项 {} 必须是数值。", key))?;
+                        self.set_value(&key, number)?;
+                    }
+                }
+            }
+            Ok(())
+        })();
+
+        if let Err(error) = result {
+            *self = backup;
+            return Err(format!("场景参数导入失败：{}", error));
+        }
+        if let Err(errors) = self.validate() {
+            *self = backup;
+            return Err(format!("场景参数校验失败：{}", errors.join("；")));
+        }
+        Ok(())
     }
 
     /// 写配置文件；IO 错误给出包含路径的中文说明。

@@ -16,13 +16,15 @@ mod render;
 use app::{JobKind, JobRequest, TaskQueue, WorkerEvent};
 use eframe::egui;
 use panels::{
-    parse_metrics_json, parse_result_json, BossungData, BossungView, MetricsData, MetricsView,
-    ParamsPanel,
+    parse_metrics_json, parse_result_json, parse_sweep_result_json, scenario_matches, BossungData,
+    BossungView, MetricsData, MetricsView, ParamsPanel, ScenarioPanel, SweepResult, SweepSpec,
 };
 use ffi::EuvKernel;
 use render::{HeatmapView, ProfileView};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 fn main() -> eframe::Result<()> {
@@ -73,6 +75,9 @@ fn main() -> eframe::Result<()> {
                 metrics_view: MetricsView::default(),
                 metrics_error: None,
                 simulate_jobs: HashSet::new(),
+                scenarios: ScenarioPanel::new(),
+                sweep: None,
+                sweep_jobs: HashSet::new(),
             }))
         }),
     )
@@ -98,6 +103,10 @@ struct EuvLabApp {
     metrics_view: MetricsView,
     metrics_error: Option<String>,
     simulate_jobs: HashSet<u64>,
+    // PR3-09：内置引导场景与 sweep 结果状态。
+    scenarios: ScenarioPanel,
+    sweep: Option<SweepResult>,
+    sweep_jobs: HashSet<u64>,
 }
 
 impl eframe::App for EuvLabApp {
@@ -155,6 +164,26 @@ impl eframe::App for EuvLabApp {
                     self.metrics = None;
                     self.metrics_error = Some("simulate 已取消，指标数据已清空。".to_string());
                 }
+                // PR3-09：sweep 作业终态只更新扫描复现数据；失败/取消清空。
+                WorkerEvent::Completed { id, json } if self.sweep_jobs.remove(&id) => {
+                    match parse_sweep_result_json(&json) {
+                        Ok(data) => {
+                            self.sweep = Some(data);
+                        }
+                        Err(e) => {
+                            self.sweep = None;
+                            self.submit_error = Some(format!("扫描结果解析失败：{}", e));
+                        }
+                    }
+                }
+                WorkerEvent::Failed { id, error } if self.sweep_jobs.remove(&id) => {
+                    self.sweep = None;
+                    self.submit_error = Some(format!("sweep 作业失败：{}", error));
+                }
+                WorkerEvent::Cancelled(id) if self.sweep_jobs.remove(&id) => {
+                    self.sweep = None;
+                    self.submit_error = Some("sweep 已取消，扫描数据已清空。".to_string());
+                }
                 _ => {}
             }
         }
@@ -184,6 +213,32 @@ impl eframe::App for EuvLabApp {
                 document["result"]["metrics"]["cd_nm"].as_f64()
             });
         let threshold = self.params.value("resist.develop.threshold").unwrap_or(0.7);
+        // PR3-09：只为当前选中场景计算复现结论；尚无对应结果时传 None，面板显示"尚未运行"。
+        let verification = match self.scenarios.selected_scenario() {
+            Some(scenario) => {
+                let metrics = if scenario.command == "simulate" {
+                    self.metrics.as_ref()
+                } else {
+                    None
+                };
+                let sweep = if scenario.command == "sweep" {
+                    self.sweep.as_ref()
+                } else {
+                    None
+                };
+                let bossung = if scenario.command == "process_window" {
+                    self.bossung.as_ref()
+                } else {
+                    None
+                };
+                if metrics.is_none() && sweep.is_none() && bossung.is_none() {
+                    None
+                } else {
+                    Some(scenario_matches(scenario, metrics, sweep, bossung))
+                }
+            }
+            None => None,
+        };
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -204,6 +259,99 @@ impl eframe::App for EuvLabApp {
                         format!("内核加载失败：{}", err),
                     );
                     ui.label("请设置环境变量 EUV_DLL_PATH 指向 euv.dll，或将 DLL 放到上述路径。");
+                }
+            }
+
+            ui.separator();
+            {
+                // PR3-09：场景面板在参数面板之前展开，新用户无需改代码即可一键运行。
+                // 两个回调共用 Rc<RefCell<_>> 暂存提示与参数借用，避免同时持有同一可变借用。
+                let scenario_message = Rc::new(RefCell::new(None::<String>));
+                let apply_message = Rc::clone(&scenario_message);
+                let run_message = Rc::clone(&scenario_message);
+                {
+                    let params_cell = Rc::new(RefCell::new(&mut self.params));
+                    let apply_params = Rc::clone(&params_cell);
+                    let run_params = Rc::clone(&params_cell);
+                    let panel = &mut self.scenarios;
+                    let task_queue = &mut self.task_queue;
+                    let next_job_id = &mut self.next_job_id;
+                    let submit_error = &mut self.submit_error;
+                    let simulate_jobs = &mut self.simulate_jobs;
+                    let sweep_jobs = &mut self.sweep_jobs;
+                    let process_window_jobs = &mut self.process_window_jobs;
+
+                    ui.collapsing("引导场景（PR3-09）", |ui| {
+                        panel.ui(
+                            ui,
+                            &mut |scenario| {
+                                let mut guard = apply_params.borrow_mut();
+                                let params = &mut **guard;
+                                let message = match params
+                                    .import_config_json(&scenario.config.to_string())
+                                {
+                                    Ok(()) => {
+                                        format!("已应用场景「{}」的参数。", scenario.title)
+                                    }
+                                    Err(error) => format!("应用参数失败：{}", error),
+                                };
+                                *apply_message.borrow_mut() = Some(message);
+                            },
+                            &mut |scenario| {
+                                let mut guard = run_params.borrow_mut();
+                                let params = &mut **guard;
+                                let message = if task_queue.is_none() {
+                                    "内核 DLL 加载失败，无法运行场景。".to_string()
+                                } else {
+                                    // 一键运行先导入场景配置，保证未手动点"应用参数"也能复现。
+                                    match params.import_config_json(&scenario.config.to_string()) {
+                                        Err(error) => format!("场景参数导入失败：{}", error),
+                                        Ok(()) => match scenario.command.as_str() {
+                                            "simulate" => submit_scenario_job(
+                                                task_queue,
+                                                next_job_id,
+                                                submit_error,
+                                                simulate_jobs,
+                                                JobKind::Simulate,
+                                                params.simulate_request_json(),
+                                                "已提交 simulate 场景",
+                                            ),
+                                            "sweep" => match scenario.sweep.as_ref() {
+                                                Some(spec) => submit_scenario_job(
+                                                    task_queue,
+                                                    next_job_id,
+                                                    submit_error,
+                                                    sweep_jobs,
+                                                    JobKind::Sweep,
+                                                    sweep_request_json(params, spec),
+                                                    "已提交 sweep 场景",
+                                                ),
+                                                None => "场景缺少 sweep 参数，未提交。".to_string(),
+                                            },
+                                            "process_window" => submit_scenario_job(
+                                                task_queue,
+                                                next_job_id,
+                                                submit_error,
+                                                process_window_jobs,
+                                                JobKind::ProcessWindow,
+                                                process_window_request_json(params),
+                                                "已提交 process-window 场景",
+                                            ),
+                                            other => {
+                                                format!("未知场景命令：{}，未提交。", other)
+                                            }
+                                        },
+                                    }
+                                };
+                                *run_message.borrow_mut() = Some(message);
+                            },
+                            verification,
+                        );
+                    });
+                }
+                let message = scenario_message.borrow_mut().take();
+                if let Some(message) = message {
+                    self.scenarios.set_message(Some(message));
                 }
             }
 
@@ -402,6 +550,61 @@ fn process_window_request_json(params: &ParamsPanel) -> Result<String, String> {
         "config": config,
     });
     serde_json::to_string(&request).map_err(|e| format!("请求序列化失败：{}", e))
+}
+
+/// PR3-09：用参数面板当前 config 组装 sweep 请求。
+fn sweep_request_json(params: &ParamsPanel, sweep: &SweepSpec) -> Result<String, String> {
+    params
+        .validate()
+        .map_err(|errors| format!("参数校验失败：{}", errors.join("；")))?;
+    let config_text = params.to_config_json()?;
+    let config: serde_json::Value = serde_json::from_str(&config_text)
+        .map_err(|e| format!("配置解析失败：{}", e))?;
+    let request = serde_json::json!({
+        "cmd": "sweep",
+        "config": config,
+        "axis": sweep.axis,
+        "from": sweep.from,
+        "to": sweep.to,
+        "steps": sweep.steps,
+    });
+    serde_json::to_string(&request).map_err(|e| format!("请求序列化失败：{}", e))
+}
+
+/// PR3-09：提交场景作业并登记终态事件要消费的 id。
+fn submit_scenario_job(
+    task_queue: &mut Option<TaskQueue>,
+    next_job_id: &mut u64,
+    submit_error: &mut Option<String>,
+    jobs: &mut HashSet<u64>,
+    kind: JobKind,
+    request: Result<String, String>,
+    success: &str,
+) -> String {
+    let json = match request {
+        Ok(json) => json,
+        Err(error) => {
+            *submit_error = Some(error.clone());
+            return format!("提交失败：{}", error);
+        }
+    };
+    let queue = match task_queue {
+        Some(queue) => queue,
+        None => return "内核 DLL 加载失败，无法运行场景。".to_string(),
+    };
+    let id = *next_job_id;
+    *next_job_id = next_job_id.wrapping_add(1);
+    match queue.submit(JobRequest { id, kind, json }) {
+        Ok(()) => {
+            *submit_error = None;
+            jobs.insert(id);
+            format!("{}（作业 {}）", success, id)
+        }
+        Err(error) => {
+            *submit_error = Some(error.clone());
+            format!("提交失败：{}", error)
+        }
+    }
 }
 
 /// DLL lookup order: `EUV_DLL_PATH` > same directory as the executable >
