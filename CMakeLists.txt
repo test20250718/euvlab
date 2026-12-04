@@ -61,6 +61,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/calib/Uncertainty.cpp
     core/src/calib/DeviationReport.cpp
     core/src/dynamics/Timeline.cpp
+    core/src/dynamics/StageSync.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -123,6 +124,7 @@ set(EUVLAB_TESTS
     test_deviation_report
     test_no_data_mode
     test_timeline
+    test_stage_sync
     test_cli_fullchain
 )
 
