@@ -33,6 +33,43 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+/// egui 默认字体只覆盖拉丁字符；这里加载 Windows 自带中文字体，避免界面文案显示成方框/乱码。
+/// 只读取系统字体文件，不打包第三方字体，也不上传任何客户数据。
+fn install_chinese_font(ctx: &egui::Context) {
+    const CJK_FONT_CANDIDATES: [&str; 4] = [
+        "C:/Windows/Fonts/Deng.ttf",
+        "C:/Windows/Fonts/simhei.ttf",
+        "C:/Windows/Fonts/simsunb.ttf",
+        "C:/Windows/Fonts/NotoSansSC-VF.ttf",
+    ];
+
+    for path in CJK_FONT_CANDIDATES {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(_) => continue,
+        };
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "euvlab_cjk".to_owned(),
+            egui::FontData::from_owned(bytes).into(),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "euvlab_cjk".to_owned());
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, "euvlab_cjk".to_owned());
+        ctx.set_fonts(fonts);
+        return;
+    }
+
+    eprintln!("未找到 Windows 自带中文字体，界面中文可能显示为方框；可安装微软雅黑/等线后重试。");
+}
+
 fn main() -> eframe::Result<()> {
     let dll_path = resolve_dll_path();
 
@@ -62,7 +99,8 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "EUV Lab",
         options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            install_chinese_font(&cc.egui_ctx);
             Ok(Box::new(EuvLabApp {
                 dll_path,
                 kernel_status,
