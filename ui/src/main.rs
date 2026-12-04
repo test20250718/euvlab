@@ -2,7 +2,8 @@
 //!
 //! PR0-08 的 DLL 路径解析与错误展示保持不变；PR3-03 在此接入后台任务队列：
 //! UI 线程只提交作业、轮询事件、取消，实际 kernel.exec 在 worker 线程执行。
-//! 参数面板与渲染逻辑留待 PR3-04/05。
+//! PR3-04 接入参数面板：提交 simulate 前统一校验并克隆请求字符串，避免同时
+//! 可变借用 params 与 task_queue。热图 / 轮廓 / Bossung / 指标卡片仍留待后续卡片。
 
 mod app;
 mod ffi;
@@ -11,6 +12,7 @@ mod render;
 
 use app::{JobKind, JobRequest, TaskQueue};
 use eframe::egui;
+use panels::ParamsPanel;
 use ffi::EuvKernel;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,6 +53,7 @@ fn main() -> eframe::Result<()> {
                 task_queue,
                 next_job_id: 1,
                 submit_error: None,
+                params: ParamsPanel::new(),
             }))
         }),
     )
@@ -62,6 +65,7 @@ struct EuvLabApp {
     task_queue: Option<TaskQueue>,
     next_job_id: u64,
     submit_error: Option<String>,
+    params: ParamsPanel,
 }
 
 impl eframe::App for EuvLabApp {
@@ -95,6 +99,11 @@ impl eframe::App for EuvLabApp {
             }
 
             ui.separator();
+            ui.collapsing("参数面板（PR3-04）", |ui| {
+                self.params.ui(ui);
+            });
+
+            ui.separator();
             ui.heading("任务");
             match self.task_queue.as_mut() {
                 Some(queue) => {
@@ -108,6 +117,34 @@ impl eframe::App for EuvLabApp {
                         match queue.submit(job) {
                             Ok(()) => self.submit_error = None,
                             Err(e) => self.submit_error = Some(e),
+                        }
+                    }
+                    if ui.button("运行 simulate").clicked() {
+                        match self.params.validate() {
+                            Err(errors) => {
+                                self.submit_error = Some(format!(
+                                    "参数校验失败，未提交：{}",
+                                    errors.join("；")
+                                ));
+                            }
+                            Ok(()) => {
+                                // 先克隆请求字符串，避免同时可变借用 params 与 task_queue。
+                                match self.params.simulate_request_json() {
+                                    Ok(json) => {
+                                        let job = JobRequest {
+                                            id: self.next_job_id,
+                                            kind: JobKind::Simulate,
+                                            json,
+                                        };
+                                        self.next_job_id = self.next_job_id.wrapping_add(1);
+                                        match queue.submit(job) {
+                                            Ok(()) => self.submit_error = None,
+                                            Err(e) => self.submit_error = Some(e),
+                                        }
+                                    }
+                                    Err(e) => self.submit_error = Some(e),
+                                }
+                            }
                         }
                     }
                     if ui.button("取消").clicked() {
@@ -126,6 +163,7 @@ impl eframe::App for EuvLabApp {
                 }
                 None => {
                     ui.add_enabled(false, egui::Button::new("运行 version"));
+                    ui.add_enabled(false, egui::Button::new("运行 simulate"));
                     ui.add_enabled(false, egui::Button::new("取消"));
                     ui.label("任务队列不可用：内核 DLL 加载失败，按钮已禁用。");
                 }
