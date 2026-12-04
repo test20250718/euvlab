@@ -58,6 +58,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/io/MaskIO.cpp
     core/src/io/MeasurementCsv.cpp
     core/src/calib/LmFit.cpp
+    core/src/calib/Uncertainty.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -115,6 +116,7 @@ set(EUVLAB_TESTS
     test_measurement_csv
     test_fit_compare
     test_lm_fit
+    test_uncertainty
     test_cli_fullchain
 )
 
