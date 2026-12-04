@@ -16,7 +16,7 @@ use app::{JobKind, JobRequest, TaskQueue};
 use eframe::egui;
 use panels::ParamsPanel;
 use ffi::EuvKernel;
-use render::HeatmapView;
+use render::{HeatmapView, ProfileView};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -58,6 +58,7 @@ fn main() -> eframe::Result<()> {
                 submit_error: None,
                 params: ParamsPanel::new(),
                 heatmap: HeatmapView::default(),
+                profile: ProfileView::default(),
             }))
         }),
     )
@@ -71,6 +72,7 @@ struct EuvLabApp {
     submit_error: Option<String>,
     params: ParamsPanel,
     heatmap: HeatmapView,
+    profile: ProfileView,
 }
 
 impl eframe::App for EuvLabApp {
@@ -86,6 +88,26 @@ impl eframe::App for EuvLabApp {
             .as_ref()
             .and_then(|queue| queue.field())
             .cloned();
+        // PR3-06：胶轮廓 / aerial 行快照与内核报告 CD，全部来自同一作业结果。
+        let resist_snapshot = self
+            .task_queue
+            .as_ref()
+            .and_then(|queue| queue.resist_field())
+            .cloned();
+        let aerial_row_snapshot = self
+            .task_queue
+            .as_ref()
+            .and_then(|queue| queue.aerial_row_field())
+            .cloned();
+        let reported_cd_nm = self
+            .task_queue
+            .as_ref()
+            .and_then(|queue| queue.last_result())
+            .and_then(|json| {
+                let document: serde_json::Value = serde_json::from_str(json).ok()?;
+                document["result"]["metrics"]["cd_nm"].as_f64()
+            });
+        let threshold = self.params.value("resist.develop.threshold").unwrap_or(0.7);
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -183,6 +205,17 @@ impl eframe::App for EuvLabApp {
             ui.separator();
             ui.collapsing("Aerial 热图（PR3-05）", |ui| {
                 self.heatmap.ui(ctx, ui, field_snapshot.as_ref());
+            });
+
+            ui.separator();
+            ui.collapsing("胶轮廓与 CD（PR3-06）", |ui| {
+                self.profile.ui(
+                    ui,
+                    resist_snapshot.as_ref(),
+                    aerial_row_snapshot.as_ref(),
+                    threshold,
+                    reported_cd_nm,
+                );
             });
 
             if let Some(err) = &self.submit_error {

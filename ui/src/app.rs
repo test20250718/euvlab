@@ -62,6 +62,15 @@ pub enum WorkerEvent {
         id: u64,
         snapshot: FieldSnapshot,
     },
+    // PR3-06：胶剩余厚度与中心行 aerial 快照；同样是可选可视化数据，失败不影响作业结果。
+    ResistField {
+        id: u64,
+        snapshot: FieldSnapshot,
+    },
+    AerialRowField {
+        id: u64,
+        snapshot: FieldSnapshot,
+    },
     Completed { id: u64, json: String },
     Failed { id: u64, error: String },
     Cancelled(u64),
@@ -79,6 +88,8 @@ pub fn apply_event(
     status: &mut JobStatus,
     last_result: &mut Option<String>,
     field: &mut Option<FieldSnapshot>,
+    resist_field: &mut Option<FieldSnapshot>,
+    aerial_row_field: &mut Option<FieldSnapshot>,
     event: WorkerEvent,
 ) {
     match event {
@@ -94,6 +105,12 @@ pub fn apply_event(
             // 与 PR3-03 回滚语义一致：只有成功作业的主结果和场快照同时保留。
             *field = Some(snapshot);
         }
+        WorkerEvent::ResistField { snapshot, .. } => {
+            *resist_field = Some(snapshot);
+        }
+        WorkerEvent::AerialRowField { snapshot, .. } => {
+            *aerial_row_field = Some(snapshot);
+        }
         WorkerEvent::Completed { json, .. } => {
             *status = JobStatus::Done;
             *last_result = Some(json);
@@ -102,11 +119,15 @@ pub fn apply_event(
             *status = JobStatus::Failed(error);
             *last_result = None;
             *field = None;
+            *resist_field = None;
+            *aerial_row_field = None;
         }
         WorkerEvent::Cancelled(_) => {
             *status = JobStatus::Cancelled;
             *last_result = None;
             *field = None;
+            *resist_field = None;
+            *aerial_row_field = None;
         }
     }
 }
@@ -124,6 +145,8 @@ pub struct TaskQueue {
     status: JobStatus,
     last_result: Option<String>,
     field: Option<FieldSnapshot>,
+    resist_field: Option<FieldSnapshot>,
+    aerial_row_field: Option<FieldSnapshot>,
 }
 
 impl TaskQueue {
@@ -157,6 +180,8 @@ impl TaskQueue {
             status: JobStatus::Idle,
             last_result: None,
             field: None,
+            resist_field: None,
+            aerial_row_field: None,
         }
     }
 
@@ -200,6 +225,8 @@ impl TaskQueue {
                         &mut self.status,
                         &mut self.last_result,
                         &mut self.field,
+                        &mut self.resist_field,
+                        &mut self.aerial_row_field,
                         event.clone(),
                     );
                     drained.push(event);
@@ -230,6 +257,24 @@ impl TaskQueue {
     /// 取出当前场快照，避免 UI 侧长期持有。
     pub fn take_field(&mut self) -> Option<FieldSnapshot> {
         self.field.take()
+    }
+
+    /// PR3-06：剩余胶厚快照（64x1），失败/取消后为 None。
+    pub fn resist_field(&self) -> Option<&FieldSnapshot> {
+        self.resist_field.as_ref()
+    }
+
+    pub fn take_resist_field(&mut self) -> Option<FieldSnapshot> {
+        self.resist_field.take()
+    }
+
+    /// PR3-06：中心行 aerial 快照，失败/取消后为 None。
+    pub fn aerial_row_field(&self) -> Option<&FieldSnapshot> {
+        self.aerial_row_field.as_ref()
+    }
+
+    pub fn take_aerial_row_field(&mut self) -> Option<FieldSnapshot> {
+        self.aerial_row_field.take()
     }
 }
 
@@ -313,6 +358,19 @@ fn run_worker(
                                 snapshot,
                             });
                         }
+                        // PR3-06：可选快照，内核未导出时忽略，不改变作业成败。
+                        if let Ok(snapshot) = session.field("resist") {
+                            let _ = events.send(WorkerEvent::ResistField {
+                                id: job.id,
+                                snapshot,
+                            });
+                        }
+                        if let Ok(snapshot) = session.field("aerial_row") {
+                            let _ = events.send(WorkerEvent::AerialRowField {
+                                id: job.id,
+                                snapshot,
+                            });
+                        }
                     }
                     let _ = events.send(WorkerEvent::Completed {
                         id: job.id,
@@ -355,11 +413,15 @@ mod tests {
         let mut status = JobStatus::Queued;
         let mut last_result: Option<String> = None;
         let mut field: Option<FieldSnapshot> = None;
+        let mut resist_field: Option<FieldSnapshot> = None;
+        let mut aerial_row_field: Option<FieldSnapshot> = None;
 
         apply_event(
             &mut status,
             &mut last_result,
             &mut field,
+            &mut resist_field,
+            &mut aerial_row_field,
             WorkerEvent::Started(1),
         );
         assert_eq!(
@@ -372,6 +434,8 @@ mod tests {
             &mut status,
             &mut last_result,
             &mut field,
+            &mut resist_field,
+            &mut aerial_row_field,
             WorkerEvent::Progress {
                 id: 1,
                 phase: "执行中".to_string(),
@@ -387,6 +451,8 @@ mod tests {
             &mut status,
             &mut last_result,
             &mut field,
+            &mut resist_field,
+            &mut aerial_row_field,
             WorkerEvent::Completed {
                 id: 1,
                 json: "{\"version\":\"0.3\"}".to_string(),
@@ -403,11 +469,15 @@ mod tests {
         };
         let mut last_result = Some("上次的成功结果".to_string());
         let mut field = Some(sample_field());
+        let mut resist_field = Some(sample_field());
+        let mut aerial_row_field = Some(sample_field());
 
         apply_event(
             &mut status,
             &mut last_result,
             &mut field,
+            &mut resist_field,
+            &mut aerial_row_field,
             WorkerEvent::Failed {
                 id: 2,
                 error: "执行出错".to_string(),
@@ -416,6 +486,8 @@ mod tests {
         assert_eq!(status, JobStatus::Failed("执行出错".to_string()));
         assert_eq!(last_result, None);
         assert_eq!(field, None, "失败后不应保留旧场快照");
+        assert_eq!(resist_field, None, "失败后不应保留旧胶轮廓快照");
+        assert_eq!(aerial_row_field, None, "失败后不应保留旧 aerial 行快照");
     }
 
     #[test]
@@ -425,16 +497,22 @@ mod tests {
         };
         let mut last_result = Some("上次的成功结果".to_string());
         let mut field = Some(sample_field());
+        let mut resist_field = Some(sample_field());
+        let mut aerial_row_field = Some(sample_field());
 
         apply_event(
             &mut status,
             &mut last_result,
             &mut field,
+            &mut resist_field,
+            &mut aerial_row_field,
             WorkerEvent::Cancelled(3),
         );
         assert_eq!(status, JobStatus::Cancelled);
         assert_eq!(last_result, None);
         assert_eq!(field, None, "取消后不应保留旧场快照");
+        assert_eq!(resist_field, None, "取消后不应保留旧胶轮廓快照");
+        assert_eq!(aerial_row_field, None, "取消后不应保留旧 aerial 行快照");
     }
 
     fn sample_field() -> FieldSnapshot {
@@ -454,12 +532,16 @@ mod tests {
         };
         let mut last_result: Option<String> = None;
         let mut field: Option<FieldSnapshot> = None;
+        let mut resist_field: Option<FieldSnapshot> = None;
+        let mut aerial_row_field: Option<FieldSnapshot> = None;
         let snapshot = sample_field();
 
         apply_event(
             &mut status,
             &mut last_result,
             &mut field,
+            &mut resist_field,
+            &mut aerial_row_field,
             WorkerEvent::Field {
                 id: 4,
                 snapshot: snapshot.clone(),
@@ -472,6 +554,46 @@ mod tests {
                 phase: "执行中".to_string()
             }
         );
+        assert_eq!(last_result, None);
+    }
+
+    #[test]
+    fn apply_event_resist_and_aerial_row_fields_write_snapshots() {
+        let mut status = JobStatus::Running {
+            phase: "执行中".to_string(),
+        };
+        let mut last_result: Option<String> = None;
+        let mut field: Option<FieldSnapshot> = None;
+        let mut resist_field: Option<FieldSnapshot> = None;
+        let mut aerial_row_field: Option<FieldSnapshot> = None;
+        let resist = sample_field();
+        let aerial_row = sample_field();
+
+        apply_event(
+            &mut status,
+            &mut last_result,
+            &mut field,
+            &mut resist_field,
+            &mut aerial_row_field,
+            WorkerEvent::ResistField {
+                id: 5,
+                snapshot: resist.clone(),
+            },
+        );
+        apply_event(
+            &mut status,
+            &mut last_result,
+            &mut field,
+            &mut resist_field,
+            &mut aerial_row_field,
+            WorkerEvent::AerialRowField {
+                id: 5,
+                snapshot: aerial_row.clone(),
+            },
+        );
+        assert_eq!(resist_field, Some(resist));
+        assert_eq!(aerial_row_field, Some(aerial_row));
+        assert_eq!(field, None, "新事件不应覆盖 aerial 主快照");
         assert_eq!(last_result, None);
     }
 
@@ -568,6 +690,18 @@ mod tests {
         assert_eq!(snapshot.width, 64);
         assert_eq!(snapshot.height, 64);
         assert_eq!(snapshot.data.len(), 4096);
+        assert!(
+            events.iter().any(|e| matches!(e, WorkerEvent::ResistField { id: 99, .. })),
+            "simulate 应回传胶轮廓快照，实际事件：{:?}",
+            events
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, WorkerEvent::AerialRowField { id: 99, .. })),
+            "simulate 应回传 aerial 行快照，实际事件：{:?}",
+            events
+        );
+        assert_eq!(queue.resist_field().map(|s| (s.width, s.height, s.data.len())), Some((64, 1, 64)));
+        assert_eq!(queue.aerial_row_field().map(|s| (s.width, s.height, s.data.len())), Some((64, 1, 64)));
         match queue.last_result() {
             Some(json) => assert!(json.contains("cd_nm"), "结果应含 CD 指标：{}", json),
             None => panic!("完成作业后 last_result 不应为空"),

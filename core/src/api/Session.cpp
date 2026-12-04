@@ -31,6 +31,7 @@
 #include <iomanip>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -386,6 +387,9 @@ int32_t command_simulate(EuvSession& session, const std::string& request,
     const EuvDevelopment development(core.physics.develop);
     const std::vector<double> thickness =
         development.develop_grid(acid, width, 1);
+    // 教学级 L0、非工程级：导出剩余胶厚与中心行 aerial 快照，供 UI 绘制胶轮廓并逐行对齐 CD。
+    session.field_store().store("resist", thickness, width, 1, dx_nm, dx_nm);
+    session.field_store().store("aerial_row", aerial_row, width, 1, dx_nm, dx_nm);
 
     const EuvMetrics metrics(core.physics.metrics);
     const std::vector<EuvMetricValue> values = metrics.all_from_profiles(
@@ -574,21 +578,32 @@ EuvCommandHandler find_command(const std::string& name) {
     return nullptr;
 }
 
-std::vector<std::unique_ptr<EuvSession>>& session_pool() {
-    static std::vector<std::unique_ptr<EuvSession>> pool;
+// PR3-06 修复：会话池原先是无锁的全局 vector<unique_ptr>，UI worker 线程与
+// 并行测试同时调用 euv_create/destroy 会数据竞争甚至访问违例。这里改为
+// 互斥保护 + shared_ptr 快照：find_session 返回共享所有权，即使另一线程
+// 同时 destroy 该句柄，本次调用中的会话对象仍保持有效。C ABI 契约不变；
+// 调用方仍不得在 destroy 后继续使用 euv_exec/euv_field 返回的字符串指针。
+std::mutex& session_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::vector<std::shared_ptr<EuvSession>>& session_pool() {
+    static std::vector<std::shared_ptr<EuvSession>> pool;
     return pool;
 }
 
-EuvSession* find_session(int32_t handle) {
+std::shared_ptr<EuvSession> find_session(int32_t handle) {
     if (handle < 0) {
-        return nullptr;
+        return std::shared_ptr<EuvSession>();
     }
-    std::vector<std::unique_ptr<EuvSession>>& pool = session_pool();
+    std::lock_guard<std::mutex> lock(session_mutex());
+    std::vector<std::shared_ptr<EuvSession>>& pool = session_pool();
     const size_t index = static_cast<size_t>(handle);
     if (index >= pool.size()) {
-        return nullptr;
+        return std::shared_ptr<EuvSession>();
     }
-    return pool[index].get();
+    return pool[index];
 }
 
 }  // namespace
@@ -641,17 +656,18 @@ int32_t EuvSession::execute(const char* json) {
 
 extern "C" EUV_API int32_t euv_create(void) {
     try {
-        std::vector<std::unique_ptr<EuvSession>>& pool = session_pool();
+        std::lock_guard<std::mutex> lock(session_mutex());
+        std::vector<std::shared_ptr<EuvSession>>& pool = session_pool();
         for (size_t i = 0; i < pool.size(); ++i) {
             if (!pool[i]) {
-                pool[i].reset(new EuvSession());
+                pool[i] = std::make_shared<EuvSession>();
                 return static_cast<int32_t>(i);
             }
         }
         if (pool.size() >= static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
             return EUV_ERR_INTERNAL;
         }
-        pool.emplace_back(new EuvSession());
+        pool.emplace_back(std::make_shared<EuvSession>());
         return static_cast<int32_t>(pool.size() - 1);
     } catch (...) {
         return EUV_ERR_INTERNAL;
@@ -663,7 +679,8 @@ extern "C" EUV_API void euv_destroy(int32_t handle) {
         if (handle < 0) {
             return;
         }
-        std::vector<std::unique_ptr<EuvSession>>& pool = session_pool();
+        std::lock_guard<std::mutex> lock(session_mutex());
+        std::vector<std::shared_ptr<EuvSession>>& pool = session_pool();
         const size_t index = static_cast<size_t>(handle);
         if (index < pool.size()) {
             pool[index].reset();  // slot stays available for reuse
@@ -678,7 +695,7 @@ extern "C" EUV_API int32_t euv_exec(int32_t handle, const char* json, const char
         *result = kEmpty;
     }
     try {
-        EuvSession* session = find_session(handle);
+        std::shared_ptr<EuvSession> session = find_session(handle);
         if (session == nullptr) {
             return EUV_ERR_INVALID_ARG;
         }
@@ -697,7 +714,7 @@ extern "C" EUV_API int32_t euv_field(int32_t handle, const char* name, EuvField*
         if (name == nullptr || name[0] == '\0' || out == nullptr) {
             return EUV_ERR_INVALID_ARG;
         }
-        EuvSession* session = find_session(handle);
+        std::shared_ptr<EuvSession> session = find_session(handle);
         if (session == nullptr) {
             return EUV_ERR_INVALID_ARG;
         }
@@ -717,7 +734,7 @@ extern "C" EUV_API int32_t euv_field(int32_t handle, const char* name, EuvField*
 
 extern "C" EUV_API int32_t euv_cancel(int32_t handle) {
     try {
-        EuvSession* session = find_session(handle);
+        std::shared_ptr<EuvSession> session = find_session(handle);
         if (session == nullptr) {
             return EUV_ERR_INVALID_ARG;
         }
@@ -730,7 +747,7 @@ extern "C" EUV_API int32_t euv_cancel(int32_t handle) {
 
 extern "C" EUV_API const char* euv_last_error(int32_t handle) {
     try {
-        EuvSession* session = find_session(handle);
+        std::shared_ptr<EuvSession> session = find_session(handle);
         return session == nullptr ? kEmpty : session->last_error().c_str();
     } catch (...) {
         return kEmpty;

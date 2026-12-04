@@ -6,13 +6,17 @@
 #define EUV_API_EXPORTS
 #include <euv/api.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace {
 
-int g_failures = 0;
+// PR3-06: 多线程压力测试会并发写失败计数，使用 atomic 避免测试自身引入数据竞争。
+std::atomic<int> g_failures{0};
 
 #define CHECK(condition)                                                        \
     do {                                                                        \
@@ -125,6 +129,46 @@ void test_slot_reuse() {
     }
 }
 
+/// PR3-06 回归：UI worker 与并行测试会同时调用 C ABI，会话池必须线程安全。
+void test_concurrent_session_pool() {
+    constexpr int kThreads = 8;
+    constexpr int kRounds = 40;
+    std::vector<std::thread> workers;
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([kRounds]() {
+            for (int r = 0; r < kRounds; ++r) {
+                const int32_t handle = euv_create();
+                CHECK(handle >= 0);
+                const char* result = nullptr;
+                CHECK(euv_exec(handle, "{\"cmd\":\"version\"}", &result) == EUV_OK);
+                CHECK(contains(result, "version"));
+                CHECK(euv_cancel(handle) == EUV_OK);
+                euv_destroy(handle);
+            }
+        });
+    }
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+}
+
+/// cancel 与 exec 来自不同线程时不应使用悬空会话指针。
+void test_concurrent_cancel_and_exec() {
+    const int32_t handle = euv_create();
+    CHECK(handle >= 0);
+    std::thread canceller([handle]() {
+        for (int i = 0; i < 200; ++i) {
+            euv_cancel(handle);
+        }
+    });
+    for (int i = 0; i < 200; ++i) {
+        const char* result = nullptr;
+        CHECK(euv_exec(handle, "{\"cmd\":\"version\"}", &result) == EUV_OK);
+    }
+    canceller.join();
+    euv_destroy(handle);
+}
+
 }  // namespace
 
 int main() {
@@ -135,9 +179,11 @@ int main() {
     test_field_and_cancel();
     test_invalid_handle();
     test_slot_reuse();
+    test_concurrent_session_pool();
+    test_concurrent_cancel_and_exec();
 
     if (g_failures != 0) {
-        std::printf("test_session: %d failure(s)\n", g_failures);
+        std::printf("test_session: %d failure(s)\n", g_failures.load());
         return 1;
     }
     std::printf("test_session: all checks passed\n");
