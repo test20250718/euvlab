@@ -26,7 +26,8 @@
          test_measurement_csv / test_fit_compare / test_lm_fit / test_uncertainty /
          test_deviation_report / test_no_data_mode / test_synthetic_regression /
          test_timeline / test_stage_sync / test_dose_loop / test_drift /
-         test_faults)
+         test_faults / test_scenario_command / test_device_contract /
+         test_cli_fullchain)
       - rust-target\      : Rust build output when UI build is enabled
 
     Sandbox note: when a build-script/test binary cannot execute from the
@@ -133,6 +134,7 @@ try {
         "/I`"$repo\core\src\io`"",
         "/I`"$repo\core\src\calib`"",
         "/I`"$repo\core\src\dynamics`"",
+        "/I`"$repo\core\src\device`"",
         "/I`"$repo\3rdparty`""
     )
 
@@ -167,7 +169,8 @@ try {
         'core\src\dynamics\StageSync.cpp',
         'core\src\dynamics\DoseLoop.cpp',
         'core\src\dynamics\Drift.cpp',
-        'core\src\dynamics\Faults.cpp'
+        'core\src\dynamics\Faults.cpp',
+        'core\src\device\DeviceSchema.cpp'
     )
     $coreObjects = @()
     foreach ($source in $coreSources) {
@@ -195,7 +198,8 @@ try {
         'test_fit_compare', 'test_lm_fit', 'test_uncertainty',
         'test_deviation_report', 'test_no_data_mode', 'test_synthetic_regression',
         'test_timeline', 'test_stage_sync', 'test_dose_loop', 'test_drift',
-        'test_faults', 'test_scenario_command', 'test_cli_fullchain'
+        'test_faults', 'test_scenario_command', 'test_device_contract',
+        'test_cli_fullchain'
     )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"

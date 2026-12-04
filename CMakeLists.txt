@@ -65,6 +65,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/dynamics/DoseLoop.cpp
     core/src/dynamics/Drift.cpp
     core/src/dynamics/Faults.cpp
+    core/src/device/DeviceSchema.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -75,6 +76,7 @@ set(EUVLAB_INCLUDE_DIRS
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/io
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/calib
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/dynamics
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/src/device
     ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty
 )
 
@@ -132,6 +134,7 @@ set(EUVLAB_TESTS
     test_drift
     test_faults
     test_scenario_command
+    test_device_contract
     test_cli_fullchain
 )
 
