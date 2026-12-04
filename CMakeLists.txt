@@ -57,6 +57,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/api/Commands/ProcessWindow.cpp
     core/src/io/MaskIO.cpp
     core/src/io/MeasurementCsv.cpp
+    core/src/calib/LmFit.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -65,6 +66,7 @@ set(EUVLAB_INCLUDE_DIRS
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/math
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/physics
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/io
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/src/calib
     ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty
 )
 
@@ -112,6 +114,7 @@ set(EUVLAB_TESTS
     test_mask_io
     test_measurement_csv
     test_fit_compare
+    test_lm_fit
     test_cli_fullchain
 )
 
