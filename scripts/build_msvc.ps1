@@ -172,7 +172,8 @@ try {
         'core\src\dynamics\Faults.cpp',
         'core\src\device\DeviceSchema.cpp',
         'core\src\device\DeviceGeometry.cpp',
-        'core\src\device\DeviceLayout.cpp'
+        'core\src\device\DeviceLayout.cpp',
+        'core\src\device\DeviceRayTrace.cpp'
     )
     $coreObjects = @()
     foreach ($source in $coreSources) {
@@ -201,7 +202,8 @@ try {
         'test_deviation_report', 'test_no_data_mode', 'test_synthetic_regression',
         'test_timeline', 'test_stage_sync', 'test_dose_loop', 'test_drift',
         'test_faults', 'test_scenario_command', 'test_device_contract',
-        'test_device_geometry', 'test_device_layout', 'test_cli_fullchain'
+        'test_device_geometry', 'test_device_layout',
+        'test_device_ray_trace', 'test_cli_fullchain'
     )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"
