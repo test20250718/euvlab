@@ -17,6 +17,7 @@ pub enum JobKind {
     Simulate,
     Sweep,
     ProcessWindow,
+    FitCompare,
 }
 
 /// 一次作业请求：调用方给出 id，结果事件按 id 回传。
@@ -71,6 +72,11 @@ pub enum WorkerEvent {
         id: u64,
         snapshot: FieldSnapshot,
     },
+    // PR4-02：fit_compare 的 11x(1+2G) 共享剂量轴快照；失败/取消时清空。
+    FitField {
+        id: u64,
+        snapshot: FieldSnapshot,
+    },
     Completed { id: u64, json: String },
     Failed { id: u64, error: String },
     Cancelled(u64),
@@ -111,6 +117,8 @@ pub fn apply_event(
         WorkerEvent::AerialRowField { snapshot, .. } => {
             *aerial_row_field = Some(snapshot);
         }
+        // fit_field 由 TaskQueue::poll 单独维护（apply_event 的既有签名保持不变）。
+        WorkerEvent::FitField { .. } => {}
         WorkerEvent::Completed { json, .. } => {
             *status = JobStatus::Done;
             *last_result = Some(json);
@@ -147,6 +155,7 @@ pub struct TaskQueue {
     field: Option<FieldSnapshot>,
     resist_field: Option<FieldSnapshot>,
     aerial_row_field: Option<FieldSnapshot>,
+    fit_field: Option<FieldSnapshot>,
 }
 
 impl TaskQueue {
@@ -182,6 +191,7 @@ impl TaskQueue {
             field: None,
             resist_field: None,
             aerial_row_field: None,
+            fit_field: None,
         }
     }
 
@@ -229,6 +239,17 @@ impl TaskQueue {
                         &mut self.aerial_row_field,
                         event.clone(),
                     );
+                    // PR4-02：fit_field 不进入 apply_event 的既有参数列表，
+                    // 但同样遵守"成功保留、失败/取消清空"的回滚语义。
+                    match &event {
+                        WorkerEvent::FitField { snapshot, .. } => {
+                            self.fit_field = Some(snapshot.clone());
+                        }
+                        WorkerEvent::Failed { .. } | WorkerEvent::Cancelled(_) => {
+                            self.fit_field = None;
+                        }
+                        _ => {}
+                    }
                     drained.push(event);
                 }
                 Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => break,
@@ -275,6 +296,15 @@ impl TaskQueue {
 
     pub fn take_aerial_row_field(&mut self) -> Option<FieldSnapshot> {
         self.aerial_row_field.take()
+    }
+
+    /// PR4-02：fit_compare 共享剂量轴场快照（11 列，1+2G 行），失败/取消后为 None。
+    pub fn fit_field(&self) -> Option<&FieldSnapshot> {
+        self.fit_field.as_ref()
+    }
+
+    pub fn take_fit_field(&mut self) -> Option<FieldSnapshot> {
+        self.fit_field.take()
     }
 }
 
@@ -367,6 +397,15 @@ fn run_worker(
                         }
                         if let Ok(snapshot) = session.field("aerial_row") {
                             let _ = events.send(WorkerEvent::AerialRowField {
+                                id: job.id,
+                                snapshot,
+                            });
+                        }
+                    }
+                    // PR4-02：fit_compare 成功后再取共享剂量轴快照；取不到不改变作业成败。
+                    if job.kind == JobKind::FitCompare {
+                        if let Ok(snapshot) = session.field("fit_compare") {
+                            let _ = events.send(WorkerEvent::FitField {
                                 id: job.id,
                                 snapshot,
                             });

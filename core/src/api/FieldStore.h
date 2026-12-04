@@ -25,6 +25,8 @@ public:
     // Copies double samples into an internal row-major float buffer and
     // records width/height/pitch. Replaces any previous snapshot with the
     // same name. Physical spacing is stored in nanometres.
+    // NaN is preserved on purpose (PR4-02 fit_compare: no measured point at
+    // that dose grid cell); UI callers must skip non-finite values.
     void store(const std::string& name,
                const std::vector<double>& values,
                int width,

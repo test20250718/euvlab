@@ -24,12 +24,15 @@
 #include "Peb.h"
 #include "Resist.h"
 
+#include "MeasurementCsv.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -328,6 +331,246 @@ std::vector<double> linspace(double from, double to, int steps) {
     return values;
 }
 
+/*
+ * PR4-02: 实测 vs 预测教学对比。
+ *
+ * 设计要点：
+ *   - 每个 defocus 组先取自身实测 dose 的 min..max；所有分组的 min/max 再取并集，
+ *     生成唯一的 11 点剂量网格。这样 euv_field("fit_compare") 的 row0 只有一条
+ *     剂量轴，所有离焦组的实测行与预测行都按同一 x 坐标对齐。
+ *   - field 行 1..G 是实测 CD 落到最近剂量格点后的值；没有对应实测点的格点写 NaN。
+ *     NaN 表示"该剂量格点无实测点"，UI 必须跳过非有限值，不能当成 0 来画。
+ *   - 预测行由 EuvProcessSweep 逐组、逐格点重算，任一格点非有限或 <=0 即发散。
+ */
+constexpr int kFitCompareWidth = 11;
+
+struct EuvFitCompareGroup {
+    double defocus_nm = 0.0;
+    std::vector<EuvMeasurementPoint> points;
+    std::vector<double> measured_cd;
+    std::vector<double> predicted_cd;
+};
+
+int nearest_dose_index(const std::vector<double>& doses, double dose) {
+    int best = 0;
+    double best_distance = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < static_cast<int>(doses.size()); ++i) {
+        const double distance = std::fabs(dose - doses[i]);
+        if (distance < best_distance) {
+            best_distance = distance;
+            best = i;
+        }
+    }
+    return best;
+}
+
+int32_t command_fit_compare(EuvSession& session, const std::string& request,
+                            std::string& out_body) {
+    EuvJson document;
+    if (!EuvJson::try_parse(request, document)) {
+        session.set_last_error("fit_compare: malformed request JSON");
+        return EUV_ERR_INVALID_ARG;
+    }
+    const EuvJson config = document.at("config");
+    if (config.is_null()) {
+        session.set_last_error("fit_compare: missing config object");
+        return EUV_ERR_INVALID_ARG;
+    }
+    const std::string measurements = document.get_string("measurements", "");
+    if (measurements.empty()) {
+        session.set_last_error("fit_compare: measurements is empty; paste PR4-01 CSV text");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    EuvMeasurementSet measurement_set;
+    std::string csv_error;
+    if (!EuvMeasurementCsv::parse(measurements, measurement_set, &csv_error)) {
+        session.set_last_error("fit_compare: invalid measurements CSV: " + csv_error);
+        return EUV_ERR_INVALID_ARG;
+    }
+    if (measurement_set.points.empty()) {
+        session.set_last_error("fit_compare: measurements CSV has no data rows");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    std::map<double, std::vector<EuvMeasurementPoint>> grouped;
+    for (const EuvMeasurementPoint& point : measurement_set.points) {
+        if (!std::isfinite(point.defocus_nm) ||
+            !std::isfinite(point.dose_mJ_cm2) ||
+            !std::isfinite(point.cd_nm) ||
+            !std::isfinite(point.cd_sigma_nm)) {
+            session.set_last_error(
+                "fit_compare: measurement contains a non-finite value");
+            return EUV_ERR_INVALID_ARG;
+        }
+        grouped[point.defocus_nm].push_back(point);
+    }
+    if (grouped.empty() || grouped.size() > 256u) {
+        session.set_last_error("fit_compare: defocus group count out of range [1,256]");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    double global_min = std::numeric_limits<double>::infinity();
+    double global_max = -std::numeric_limits<double>::infinity();
+    for (const auto& entry : grouped) {
+        if (entry.second.empty()) {
+            session.set_last_error("fit_compare: empty defocus group");
+            return EUV_ERR_INVALID_ARG;
+        }
+        double group_min = std::numeric_limits<double>::infinity();
+        double group_max = -std::numeric_limits<double>::infinity();
+        for (const EuvMeasurementPoint& point : entry.second) {
+            group_min = std::min(group_min, point.dose_mJ_cm2);
+            group_max = std::max(group_max, point.dose_mJ_cm2);
+        }
+        if (!std::isfinite(group_min) || !std::isfinite(group_max) ||
+            !(group_max > group_min)) {
+            session.set_last_error(
+                "fit_compare: each defocus group needs at least two distinct doses");
+            return EUV_ERR_INVALID_ARG;
+        }
+        global_min = std::min(global_min, group_min);
+        global_max = std::max(global_max, group_max);
+    }
+    const double dose_step =
+        (global_max - global_min) / static_cast<double>(kFitCompareWidth - 1);
+    if (!std::isfinite(dose_step) || !(dose_step > 0.0)) {
+        session.set_last_error("fit_compare: cannot build a positive dose step");
+        return EUV_ERR_INVALID_ARG;
+    }
+    const std::vector<double> doses =
+        linspace(global_min, global_max, kFitCompareWidth);
+
+    const EuvCoreConfig core = parse_core_config(config);
+    std::vector<EuvFitCompareGroup> groups;
+    groups.reserve(grouped.size());
+
+    for (const auto& entry : grouped) {
+        EuvFitCompareGroup group;
+        group.defocus_nm = entry.first;
+        group.points = entry.second;
+        std::sort(group.points.begin(), group.points.end(),
+                  [](const EuvMeasurementPoint& a, const EuvMeasurementPoint& b) {
+                      if (a.dose_mJ_cm2 != b.dose_mJ_cm2) {
+                          return a.dose_mJ_cm2 < b.dose_mJ_cm2;
+                      }
+                      if (a.cd_nm != b.cd_nm) {
+                          return a.cd_nm < b.cd_nm;
+                      }
+                      return a.source < b.source;
+                  });
+
+        group.measured_cd.assign(kFitCompareWidth,
+                                 std::numeric_limits<double>::quiet_NaN());
+        std::vector<double> best_distance(
+            kFitCompareWidth, std::numeric_limits<double>::infinity());
+        for (const EuvMeasurementPoint& point : group.points) {
+            const int index = nearest_dose_index(doses, point.dose_mJ_cm2);
+            const double distance = std::fabs(point.dose_mJ_cm2 - doses[index]);
+            if (distance < best_distance[index]) {
+                best_distance[index] = distance;
+                group.measured_cd[index] = point.cd_nm;
+            }
+        }
+
+        EuvPupilParams pupil = core.pupil;
+        pupil.defocus_nm = group.defocus_nm;
+        EuvSweepGrid grid;
+        grid.doses_mJ_cm2 = doses;
+        grid.defocus_nm.assign(1, group.defocus_nm);
+        grid.target_cd_nm = core.target_cd_nm;
+        grid.row = core.row;
+
+        const EuvProcessSweep sweep(core.mask, core.illumination, pupil,
+                                    core.imaging, core.physics);
+        const EuvSweepResult result = sweep.run(grid);
+        if (!result.valid ||
+            result.cd_nm.size() != static_cast<std::size_t>(kFitCompareWidth)) {
+            session.set_last_error(
+                "fit_compare: physics grid did not produce an 11-point CD row");
+            return EUV_ERR_DIVERGENCE;
+        }
+        group.predicted_cd.assign(result.cd_nm.begin(), result.cd_nm.end());
+        for (double cd : group.predicted_cd) {
+            if (!std::isfinite(cd) || !(cd > 0.0)) {
+                session.set_last_error(
+                    "fit_compare: non-finite or non-positive predicted CD");
+                return EUV_ERR_DIVERGENCE;
+            }
+        }
+        groups.push_back(group);
+    }
+
+    // row-major: row0 剂量轴；row1..G 实测行；rowG+1..2G 预测行。
+    std::vector<double> field;
+    field.reserve(static_cast<std::size_t>(kFitCompareWidth) *
+                  (1u + 2u * groups.size()));
+    field.insert(field.end(), doses.begin(), doses.end());
+    for (const EuvFitCompareGroup& group : groups) {
+        field.insert(field.end(), group.measured_cd.begin(),
+                     group.measured_cd.end());
+    }
+    for (const EuvFitCompareGroup& group : groups) {
+        field.insert(field.end(), group.predicted_cd.begin(),
+                     group.predicted_cd.end());
+    }
+    const int field_height = 1 + 2 * static_cast<int>(groups.size());
+    session.field_store().store("fit_compare", field, kFitCompareWidth,
+                                field_height, dose_step, 1.0);
+
+    std::ostringstream body;
+    body << "{\"status\":\"ok\""
+         << ",\"fidelity_level\":\"" << EuvConstants::fidelity_level << "\""
+         << ",\"axis\":\"dose\""
+         << ",\"field_name\":\"fit_compare\""
+         << ",\"field_width\":" << kFitCompareWidth
+         << ",\"field_height\":" << field_height
+         << ",\"field_dx\":" << format_number(dose_step)
+         << ",\"field_dy\":1"
+         << ",\"focus_groups\":[";
+    for (std::size_t g = 0u; g < groups.size(); ++g) {
+        if (g > 0u) {
+            body << ',';
+        }
+        const EuvFitCompareGroup& group = groups[g];
+        body << "{\"defocus_nm\":" << format_number(group.defocus_nm)
+             << ",\"measured\":[";
+        for (std::size_t i = 0u; i < group.points.size(); ++i) {
+            if (i > 0u) {
+                body << ',';
+            }
+            const EuvMeasurementPoint& point = group.points[i];
+            body << "{\"dose\":" << format_number(point.dose_mJ_cm2)
+                 << ",\"cd\":" << format_number(point.cd_nm)
+                 << ",\"sigma\":" << format_number(point.cd_sigma_nm)
+                 << ",\"count\":" << point.sample_count
+                 << ",\"source\":" << json_string(point.source) << '}';
+        }
+        body << "],\"predicted\":[";
+        for (int i = 0; i < kFitCompareWidth; ++i) {
+            if (i > 0) {
+                body << ',';
+            }
+            body << "{\"dose\":" << format_number(doses[i])
+                 << ",\"cd\":" << format_number(group.predicted_cd[i]) << '}';
+        }
+        body << "]}";
+    }
+    body << "],\"notes\":[" << json_string(kTeachingNote) << ","
+         << json_string("fit_compare: all defocus groups share one dose grid "
+                        "(union of per-group dose min..max), so field row0 is "
+                        "the only x axis")
+         << "," << json_string("fit_compare: measured grid cells use the "
+                               "nearest dose sample; NaN means no measurement "
+                               "at that cell; UI must skip non-finite values")
+         << "," << json_string("fit_compare: measurement source is "
+                               "caller-provided and is not asserted as real "
+                               "tool data")
+         << "]}";
+    out_body = body.str();
+    return EUV_OK;
+}
+
 int32_t command_simulate(EuvSession& session, const std::string& request,
                          std::string& out_body) {
     EuvJson document;
@@ -566,7 +809,8 @@ const EuvCommandEntry kCommands[] = {
     {"version", &command_version},
     {"simulate", &command_simulate},
     {"sweep", &command_sweep},
-    {"process_window", &command_process_window}
+    {"process_window", &command_process_window},
+    {"fit_compare", &command_fit_compare}
 };
 
 EuvCommandHandler find_command(const std::string& name) {

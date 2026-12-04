@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod bossung;
+pub mod fit_compare;
 pub mod metrics;
 pub mod params;
 pub mod scenarios;
@@ -10,6 +11,11 @@ pub mod scenarios;
 #[allow(unused_imports)]
 pub use bossung::{
     parse_result_json, BossungData, BossungView, DOSE_GRID_MJ,
+};
+#[allow(unused_imports)]
+pub use fit_compare::{
+    parse_fit_compare_json, FitCompareData, FitCompareGroup, FitCompareView,
+    FitMeasuredPoint, FitPredictedPoint,
 };
 #[allow(unused_imports)]
 pub use metrics::{

@@ -20,8 +20,9 @@ mod acceptance;
 use app::{JobKind, JobRequest, TaskQueue, WorkerEvent};
 use eframe::egui;
 use panels::{
-    parse_metrics_json, parse_result_json, parse_sweep_result_json, scenario_matches, BossungData,
-    BossungView, MetricsData, MetricsView, ParamsPanel, ScenarioPanel, SweepResult, SweepSpec,
+    parse_fit_compare_json, parse_metrics_json, parse_result_json, parse_sweep_result_json,
+    scenario_matches, BossungData, BossungView, FitCompareData, FitCompareView, MetricsData,
+    MetricsView, ParamsPanel, ScenarioPanel, SweepResult, SweepSpec,
 };
 use ffi::EuvKernel;
 use render::{HeatmapView, ProfileView};
@@ -85,6 +86,11 @@ fn main() -> eframe::Result<()> {
                 sweep_ranges: HashMap::new(),
                 export_dir: "exports".to_string(),
                 export_status: None,
+                fit_compare: None,
+                fit_compare_csv: String::new(),
+                fit_compare_error: None,
+                fit_compare_view: FitCompareView::default(),
+                fit_jobs: HashSet::new(),
             }))
         }),
     )
@@ -118,6 +124,12 @@ struct EuvLabApp {
     sweep_ranges: HashMap<u64, (f64, f64)>,
     export_dir: String,
     export_status: Option<Result<String, String>>,
+    // PR4-02：实测 vs 预测；fit_jobs 只跟踪本面板提交的作业终态。
+    fit_compare: Option<FitCompareData>,
+    fit_compare_csv: String,
+    fit_compare_error: Option<String>,
+    fit_compare_view: FitCompareView,
+    fit_jobs: HashSet<u64>,
 }
 
 impl eframe::App for EuvLabApp {
@@ -203,6 +215,29 @@ impl eframe::App for EuvLabApp {
                     self.sweep_ranges.remove(&id);
                     self.submit_error = Some("sweep 已取消，扫描数据已清空。".to_string());
                 }
+                // PR4-02：fit_compare 终态只更新实测 vs 预测面板；失败/取消清空。
+                WorkerEvent::Completed { id, json } if self.fit_jobs.remove(&id) => {
+                    match parse_fit_compare_json(&json) {
+                        Ok(data) => {
+                            self.fit_compare = Some(data);
+                            self.fit_compare_error = None;
+                        }
+                        Err(e) => {
+                            self.fit_compare = None;
+                            self.fit_compare_error =
+                                Some(format!("fit_compare 结果解析失败：{}", e));
+                        }
+                    }
+                }
+                WorkerEvent::Failed { id, error } if self.fit_jobs.remove(&id) => {
+                    self.fit_compare = None;
+                    self.fit_compare_error = Some(format!("fit_compare 作业失败：{}", error));
+                }
+                WorkerEvent::Cancelled(id) if self.fit_jobs.remove(&id) => {
+                    self.fit_compare = None;
+                    self.fit_compare_error =
+                        Some("fit_compare 已取消，对比数据已清空。".to_string());
+                }
                 _ => {}
             }
         }
@@ -222,6 +257,12 @@ impl eframe::App for EuvLabApp {
             .task_queue
             .as_ref()
             .and_then(|queue| queue.aerial_row_field())
+            .cloned();
+        // PR4-02：fit_compare 的共享剂量轴场快照；先 clone 再进 UI 闭包，避开借用冲突。
+        let fit_field_snapshot = self
+            .task_queue
+            .as_ref()
+            .and_then(|queue| queue.fit_field())
             .cloned();
         let reported_cd_nm = self
             .task_queue
@@ -530,6 +571,73 @@ impl eframe::App for EuvLabApp {
 
             ui.separator();
             {
+                // PR4-02：分字段借用，TextEdit 的可变借用不与队列提交/面板绘制冲突。
+                let task_queue = &mut self.task_queue;
+                let next_job_id = &mut self.next_job_id;
+                let submit_error = &mut self.submit_error;
+                let fit_jobs = &mut self.fit_jobs;
+                let csv_text = &mut self.fit_compare_csv;
+                let fit_error = &mut self.fit_compare_error;
+                let params = &self.params;
+                let data = self.fit_compare.as_ref();
+                let view = &mut self.fit_compare_view;
+                let fit_field = fit_field_snapshot.as_ref();
+                ui.collapsing("实测 vs 预测（PR4-02）", |ui| {
+                    if let Some(err) = fit_error.as_ref() {
+                        ui.colored_label(egui::Color32::from_rgb(200, 60, 60), err);
+                    }
+                    ui.label("粘贴 PR4-01 量测 CSV（教学级 L0；source 写 synthetic_test 表示合成数据）：");
+                    let text_width = ui.available_width().max(320.0);
+                    ui.add_sized(
+                        [text_width, 120.0],
+                        egui::TextEdit::multiline(csv_text)
+                            .desired_rows(6)
+                            .hint_text(
+                                "dose_mJ_cm2,defocus_nm,cd_nm,cd_sigma_nm,sample_count,source\n...",
+                            ),
+                    );
+                    let enabled = task_queue.is_some();
+                    if ui.add_enabled(enabled, egui::Button::new("提交对比")).clicked() {
+                        match fit_compare_request_json(params, csv_text.as_str()) {
+                            Ok(json) => {
+                                let id = *next_job_id;
+                                *next_job_id = next_job_id.wrapping_add(1);
+                                let job = JobRequest {
+                                    id,
+                                    kind: JobKind::FitCompare,
+                                    json,
+                                };
+                                let queue = match task_queue.as_mut() {
+                                    Some(queue) => queue,
+                                    None => {
+                                        *fit_error =
+                                            Some("内核 DLL 加载失败，无法提交对比。".to_string());
+                                        return;
+                                    }
+                                };
+                                match queue.submit(job) {
+                                    Ok(()) => {
+                                        fit_jobs.insert(id);
+                                        *fit_error = None;
+                                        *submit_error = None;
+                                    }
+                                    Err(e) => {
+                                        *fit_error = Some(format!("提交 fit_compare 失败：{}", e));
+                                        *submit_error = Some(e);
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                *fit_error = Some(format!("构造 fit_compare 请求失败：{}", e));
+                            }
+                        }
+                    }
+                    view.ui(ui, data, fit_field);
+                });
+            }
+
+            ui.separator();
+            {
                 // 先各自借出不相交的字段，再进闭包绘制，避免与 queue 的可变借用冲突。
                 let metrics = self.metrics.as_ref();
                 let params = &self.params;
@@ -583,6 +691,22 @@ fn process_window_request_json(params: &ParamsPanel) -> Result<String, String> {
     let request = serde_json::json!({
         "cmd": "process_window",
         "config": config,
+    });
+    serde_json::to_string(&request).map_err(|e| format!("请求序列化失败：{}", e))
+}
+
+/// PR4-02：用当前参数 config + 粘贴的 CSV 组装 fit_compare 请求。
+fn fit_compare_request_json(params: &ParamsPanel, measurements: &str) -> Result<String, String> {
+    params
+        .validate()
+        .map_err(|errors| format!("参数校验失败：{}", errors.join("；")))?;
+    let config_text = params.to_config_json()?;
+    let config: serde_json::Value = serde_json::from_str(&config_text)
+        .map_err(|e| format!("配置解析失败：{}", e))?;
+    let request = serde_json::json!({
+        "cmd": "fit_compare",
+        "config": config,
+        "measurements": measurements,
     });
     serde_json::to_string(&request).map_err(|e| format!("请求序列化失败：{}", e))
 }

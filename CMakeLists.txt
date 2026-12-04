@@ -111,6 +111,7 @@ set(EUVLAB_TESTS
     test_process_window
     test_mask_io
     test_measurement_csv
+    test_fit_compare
     test_cli_fullchain
 )
 

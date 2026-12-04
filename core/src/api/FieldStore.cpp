@@ -18,9 +18,11 @@ void EuvFieldStore::store(const std::string& name,
     EuvFieldEntry entry;
     entry.data.reserve(values.size());
     for (double value : values) {
-        // Physics outputs are clamped to [0,1]; keep the ABI float array
-        // finite even if an upstream numeric path degrades.
-        const double safe = std::isfinite(value) ? value : 0.0;
+        // PR4-02: NaN 是 fit_compare 实测行"该剂量格点无实测点"的显式标记，
+        // 必须原样传给 UI；UI 必须跳过非有限值，不能把 NaN 当 0 绘制。
+        // ±inf 仍然钳到 0，避免上游数值退化污染其他快照。
+        const double safe = std::isnan(value) ? value
+                                              : (std::isfinite(value) ? value : 0.0);
         entry.data.push_back(static_cast<float>(safe));
     }
     entry.width = width;
