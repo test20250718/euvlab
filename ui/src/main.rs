@@ -6,6 +6,7 @@
 //! 避免同时可变借用 params 与 task_queue。PR3-05 接入 aerial 热图：每帧读取队列中的
 //! 可选场快照，由 HeatmapView 自行判断是否需要重建纹理。PR3-06 接入胶轮廓与 CD。
 //! PR3-07 接入 Bossung 面板：解析 process-window 结果并支持点击回写参数。
+//! PR3-08 接入指标卡片：simulate 终态事件解析四项指标，固定展示教学级提示。
 
 mod app;
 mod ffi;
@@ -14,7 +15,10 @@ mod render;
 
 use app::{JobKind, JobRequest, TaskQueue, WorkerEvent};
 use eframe::egui;
-use panels::{parse_result_json, BossungData, BossungView, ParamsPanel};
+use panels::{
+    parse_metrics_json, parse_result_json, BossungData, BossungView, MetricsData, MetricsView,
+    ParamsPanel,
+};
 use ffi::EuvKernel;
 use render::{HeatmapView, ProfileView};
 use std::collections::HashSet;
@@ -65,6 +69,10 @@ fn main() -> eframe::Result<()> {
                 bossung_error: None,
                 bossung_writeback: None,
                 process_window_jobs: HashSet::new(),
+                metrics: None,
+                metrics_view: MetricsView::default(),
+                metrics_error: None,
+                simulate_jobs: HashSet::new(),
             }))
         }),
     )
@@ -85,6 +93,11 @@ struct EuvLabApp {
     bossung_writeback: Option<Result<String, String>>,
     // 只把 process-window 作业的终态事件用于 Bossung 状态更新。
     process_window_jobs: HashSet<u64>,
+    // 只把 simulate 作业的终态事件用于指标卡片状态更新。
+    metrics: Option<MetricsData>,
+    metrics_view: MetricsView,
+    metrics_error: Option<String>,
+    simulate_jobs: HashSet<u64>,
 }
 
 impl eframe::App for EuvLabApp {
@@ -121,6 +134,26 @@ impl eframe::App for EuvLabApp {
                     self.bossung_error =
                         Some("process-window 已取消，Bossung 数据已清空。".to_string());
                     self.bossung_writeback = None;
+                }
+                // PR3-08：simulate 的成功结果替换指标卡片；解析失败保留旧数据并显示错误。
+                WorkerEvent::Completed { id, json } if self.simulate_jobs.remove(&id) => {
+                    match parse_metrics_json(&json) {
+                        Ok(data) => {
+                            self.metrics = Some(data);
+                            self.metrics_error = None;
+                        }
+                        Err(e) => {
+                            self.metrics_error = Some(format!("指标结果解析失败：{}", e));
+                        }
+                    }
+                }
+                WorkerEvent::Failed { id, error } if self.simulate_jobs.remove(&id) => {
+                    self.metrics = None;
+                    self.metrics_error = Some(format!("simulate 作业失败：{}", error));
+                }
+                WorkerEvent::Cancelled(id) if self.simulate_jobs.remove(&id) => {
+                    self.metrics = None;
+                    self.metrics_error = Some("simulate 已取消，指标数据已清空。".to_string());
                 }
                 _ => {}
             }
@@ -207,14 +240,20 @@ impl eframe::App for EuvLabApp {
                                 // 先克隆请求字符串，避免同时可变借用 params 与 task_queue。
                                 match self.params.simulate_request_json() {
                                     Ok(json) => {
+                                        let id = self.next_job_id;
+                                        self.next_job_id = self.next_job_id.wrapping_add(1);
                                         let job = JobRequest {
-                                            id: self.next_job_id,
+                                            id,
                                             kind: JobKind::Simulate,
                                             json,
                                         };
-                                        self.next_job_id = self.next_job_id.wrapping_add(1);
+                                        // 只有提交成功才登记 id；终态事件按 id 更新指标卡片。
                                         match queue.submit(job) {
-                                            Ok(()) => self.submit_error = None,
+                                            Ok(()) => {
+                                                self.submit_error = None;
+                                                self.simulate_jobs.insert(id);
+                                                self.metrics_error = None;
+                                            }
                                             Err(e) => self.submit_error = Some(e),
                                         }
                                     }
@@ -318,6 +357,21 @@ impl eframe::App for EuvLabApp {
                         }
                         None => {}
                     }
+                });
+            }
+
+            ui.separator();
+            {
+                // 先各自借出不相交的字段，再进闭包绘制，避免与 queue 的可变借用冲突。
+                let metrics = self.metrics.as_ref();
+                let params = &self.params;
+                let metrics_view = &mut self.metrics_view;
+                let metrics_error = &self.metrics_error;
+                ui.collapsing("指标（PR3-08）", |ui| {
+                    if let Some(err) = metrics_error {
+                        ui.colored_label(egui::Color32::from_rgb(200, 60, 60), err);
+                    }
+                    metrics_view.ui(ui, metrics, params);
                 });
             }
 

@@ -3,11 +3,17 @@
 #![allow(dead_code)]
 
 pub mod bossung;
+pub mod metrics;
 pub mod params;
 
 #[allow(unused_imports)]
 pub use bossung::{
     parse_result_json, BossungData, BossungView, DOSE_GRID_MJ,
+};
+#[allow(unused_imports)]
+pub use metrics::{
+    parse_result_json as parse_metrics_json, source_keys, MetricsData, MetricsView,
+    TEACHING_NOTICE,
 };
 #[allow(unused_imports)]
 pub use params::{
