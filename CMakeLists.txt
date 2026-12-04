@@ -109,6 +109,7 @@ set(EUVLAB_TESTS
     test_metrics
     test_process_window
     test_mask_io
+    test_cli_fullchain
 )
 
 # PR2-09: the seven mechanism red lines are a single self-contained exe.

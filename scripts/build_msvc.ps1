@@ -176,7 +176,7 @@ try {
         'test_math_grid', 'test_fft', 'test_constants', 'test_source',
         'test_illumination', 'test_mask', 'test_pupil', 'test_imaging',         'test_field',
         'test_dill', 'test_stochastics', 'test_peb', 'test_develop', 'test_metrology',
-        'test_metrics', 'test_process_window', 'test_mask_io'
+        'test_metrics', 'test_process_window', 'test_mask_io', 'test_cli_fullchain'
     )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"

@@ -16,8 +16,18 @@
 #include "Constants.h"
 #include "Imaging.h"
 
+#include "Commands/ProcessWindow.h"
+#include "Commands/Sweep.h"
+#include "Develop.h"
+#include "Metrology.h"
+#include "Metrics.h"
+#include "Peb.h"
+#include "Resist.h"
+
+#include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <iomanip>
 #include <limits>
 #include <memory>
@@ -99,6 +109,224 @@ std::string format_number(double value) {
     return stream.str();
 }
 
+/*
+ * PR2-10: teaching-visible downstream defaults. PR2-07 established that the
+ * bare physics defaults (Dill C=0.02, develop threshold=0.3, PEB
+ * reaction_rate=1.0) never cross the Mack residual-thickness threshold and
+ * would produce CD=0. Missing config fields therefore use this visible set.
+ */
+const char kTeachingNote[] = "teaching-scale / non-engineering-grade";
+const char kLerTeachingNote[] = "LER from synthetic edge, teaching-scale";
+constexpr double kTeachingDillC = 0.5;
+constexpr double kTeachingDevelopThreshold = 0.7;
+constexpr double kTeachingPebReactionRate = 0.02;
+constexpr double kDefaultDose = 30.0;
+constexpr double kDefaultTargetCd = 50.0;
+constexpr double kDefaultNilsThreshold = 0.3;
+constexpr int kDefaultSweepRow = 32;
+constexpr std::uint32_t kDefaultLerSeed = 12345u;
+
+struct EuvCoreConfig {
+    EuvMaskParams mask;
+    EuvIlluminationParams illumination;
+    EuvPupilParams pupil;
+    EuvImagingParams imaging;
+    EuvSweepPhysicsParams physics;
+    double dose = kDefaultDose;
+    double target_cd_nm = kDefaultTargetCd;
+    double nils_threshold = kDefaultNilsThreshold;
+    EuvMetrologyParams metrology;
+    int row = kDefaultSweepRow;
+};
+
+EuvCoreConfig parse_core_config(const EuvJson& config) {
+    EuvCoreConfig core;
+
+    const EuvJson mask_config = config.at("mask");
+    core.mask.pitch_nm = mask_config.get_double(
+        "pitch_nm", mask_config.get_double("pitch", core.mask.pitch_nm));
+    core.mask.cd_nm = mask_config.get_double(
+        "cd_nm", mask_config.get_double("cd", core.mask.cd_nm));
+
+    const EuvJson source_config = config.at("source");
+    const std::string shape = source_config.get_string("shape", "circle");
+    if (shape == "annulus") {
+        core.illumination.shape = EuvIlluminationShape::Annulus;
+    } else if (shape == "dipole") {
+        core.illumination.shape = EuvIlluminationShape::Dipole;
+    } else {
+        core.illumination.shape = EuvIlluminationShape::Circle;
+    }
+    core.illumination.sigma =
+        source_config.get_double("sigma", core.illumination.sigma);
+    const double dose = source_config.get_double("dose", kDefaultDose);
+    core.dose = std::isfinite(dose) && dose > 0.0 ? dose : kDefaultDose;
+
+    const EuvJson optics_config = config.at("optics");
+    core.pupil.na = optics_config.get_double("na", core.pupil.na);
+    core.pupil.defocus_nm = optics_config.get_double(
+        "defocus_nm",
+        optics_config.get_double("defocus", core.pupil.defocus_nm));
+
+    const EuvJson resist = config.at("resist");
+    const EuvJson dill = resist.at("dill");
+    core.physics.dill.A = dill.get_double("a", core.physics.dill.A);
+    core.physics.dill.B = dill.get_double("b", core.physics.dill.B);
+    const double dill_c = dill.get_double("c", kTeachingDillC);
+    core.physics.dill.C = std::isfinite(dill_c) && dill_c > 0.0
+                              ? dill_c
+                              : kTeachingDillC;
+    core.physics.dill.thickness_nm =
+        dill.get_double("thickness_nm", core.physics.dill.thickness_nm);
+
+    const EuvJson peb = resist.at("peb");
+    const double diffusion_nm =
+        peb.get_double("diffusion_nm", core.physics.peb.diffusion_nm);
+    core.physics.peb.diffusion_nm = std::isfinite(diffusion_nm) &&
+                                            diffusion_nm >= 0.0
+                                        ? diffusion_nm
+                                        : core.physics.peb.diffusion_nm;
+    const double reaction_rate =
+        peb.get_double("reaction_rate", kTeachingPebReactionRate);
+    core.physics.peb.reaction_rate = std::isfinite(reaction_rate) &&
+                                             reaction_rate >= 0.0
+                                         ? reaction_rate
+                                         : kTeachingPebReactionRate;
+    core.physics.peb.dt = peb.get_double("dt", core.physics.peb.dt);
+
+    const EuvJson develop = resist.at("develop");
+    const double threshold =
+        develop.get_double("threshold", kTeachingDevelopThreshold);
+    const double safe_threshold =
+        std::isfinite(threshold) && threshold > 0.0 && threshold <= 1.0
+            ? threshold
+            : kTeachingDevelopThreshold;
+    core.physics.develop.threshold = safe_threshold;
+    core.physics.resist_threshold = safe_threshold;
+    core.physics.develop.mack_n =
+        develop.get_double("mack_n", core.physics.develop.mack_n);
+    core.physics.develop.mack_m =
+        develop.get_double("mack_m", core.physics.develop.mack_m);
+    core.physics.develop.develop_time =
+        develop.get_double("develop_time", core.physics.develop.develop_time);
+
+    const EuvJson metrology = config.at("metrology");
+    const EuvJson cd_config = metrology.at("cd");
+    const double target = metrology.get_double(
+        "target_cd_nm", cd_config.get_double("target_nm", kDefaultTargetCd));
+    core.target_cd_nm =
+        std::isfinite(target) && target > 0.0 ? target : kDefaultTargetCd;
+    core.physics.metrics.target_cd_nm = core.target_cd_nm;
+
+    const double nils_threshold =
+        metrology.at("nils").get_double("threshold", kDefaultNilsThreshold);
+    core.nils_threshold = std::isfinite(nils_threshold) &&
+                                  nils_threshold > 0.0 &&
+                                  nils_threshold < 1.0
+                              ? nils_threshold
+                              : kDefaultNilsThreshold;
+
+    const EuvJson ler_config = metrology.at("ler");
+    const int seed = ler_config.get_int(
+        "seed", resist.at("shot_noise").get_int(
+                    "seed", static_cast<int>(kDefaultLerSeed)));
+    core.metrology.seed = static_cast<std::uint32_t>(seed);
+    const double edge_sample =
+        ler_config.get_double("edge_sample_nm", core.metrology.edge_sample_nm);
+    core.metrology.edge_sample_nm =
+        std::isfinite(edge_sample) && edge_sample > 0.0
+            ? edge_sample
+            : core.metrology.edge_sample_nm;
+    const double correlation =
+        ler_config.get_double("correlation_length_nm",
+                              core.metrology.correlation_length_nm);
+    core.metrology.correlation_length_nm =
+        std::isfinite(correlation) && correlation > 0.0
+            ? correlation
+            : core.metrology.correlation_length_nm;
+    const double amplitude =
+        ler_config.get_double("amplitude_nm", core.metrology.ler_amplitude_nm);
+    core.metrology.ler_amplitude_nm =
+        std::isfinite(amplitude) && amplitude >= 0.0
+            ? amplitude
+            : core.metrology.ler_amplitude_nm;
+
+    return core;
+}
+
+/* 与 PR2-07 扫描链一致：把透光区中心搬到网格中心，使 CD 提取锚点稳定。 */
+int center_line_shift(const EuvMaskParams& mask, double dx_nm, int width) {
+    if (!(dx_nm > 0.0) || !std::isfinite(dx_nm) || width <= 0) {
+        return 0;
+    }
+    const double pitch = std::isfinite(mask.pitch_nm) && mask.pitch_nm > 0.0
+                             ? mask.pitch_nm
+                             : 100.0;
+    const double cd = std::isfinite(mask.cd_nm) && mask.cd_nm > 0.0 &&
+                              mask.cd_nm < pitch
+                          ? mask.cd_nm
+                          : 0.5 * pitch;
+    const double center_x = 0.5 * (pitch - cd);
+    const double raw = center_x / dx_nm;
+    if (!std::isfinite(raw)) {
+        return 0;
+    }
+    long long shifted = std::lround(raw);
+    shifted %= static_cast<long long>(width);
+    if (shifted < 0) {
+        shifted += static_cast<long long>(width);
+    }
+    return static_cast<int>(shifted);
+}
+
+std::vector<double> centered_row(const std::vector<double>& intensity,
+                                 int width, int height, int requested_row,
+                                 int shift) {
+    std::vector<double> row(static_cast<std::size_t>(width), 0.0);
+    if (width <= 0 || height <= 0 ||
+        intensity.size() <
+            static_cast<std::size_t>(width) * static_cast<std::size_t>(height)) {
+        return row;
+    }
+    const int row_index = std::min(std::max(requested_row, 0), height - 1);
+    const std::size_t base =
+        static_cast<std::size_t>(row_index) * static_cast<std::size_t>(width);
+    for (int x = 0; x < width; ++x) {
+        const int source = (x + shift) % width;
+        const double value =
+            intensity[base + static_cast<std::size_t>(source)];
+        row[static_cast<std::size_t>(x)] =
+            std::isfinite(value) ? value : 0.0;
+    }
+    return row;
+}
+
+std::string json_string(const std::string& value) {
+    try {
+        return nlohmann::json(value).dump();
+    } catch (...) {
+        return "\"\"";
+    }
+}
+
+std::vector<double> linspace(double from, double to, int steps) {
+    std::vector<double> values;
+    if (steps <= 0) {
+        return values;
+    }
+    values.reserve(static_cast<std::size_t>(steps));
+    if (steps == 1) {
+        values.push_back(from);
+        return values;
+    }
+    const double step = (to - from) / static_cast<double>(steps - 1);
+    for (int i = 0; i < steps - 1; ++i) {
+        values.push_back(from + step * static_cast<double>(i));
+    }
+    values.push_back(to); /* 终点逐字锁定，避免浮点累加漂移。 */
+    return values;
+}
+
 int32_t command_simulate(EuvSession& session, const std::string& request,
                          std::string& out_body) {
     EuvJson document;
@@ -112,40 +340,15 @@ int32_t command_simulate(EuvSession& session, const std::string& request,
         return EUV_ERR_INVALID_ARG;
     }
 
-    // Missing fields intentionally fall back to the physics modules'
-    // teaching-scale defaults; no field is silently invented here.
-    EuvMaskParams mask;
-    EuvIlluminationParams illumination;
-    EuvPupilParams pupil;
-    EuvImagingParams imaging;
-
-    const EuvJson mask_config = config.at("mask");
-    mask.pitch_nm = mask_config.get_double(
-        "pitch_nm", mask_config.get_double("pitch", mask.pitch_nm));
-    mask.cd_nm = mask_config.get_double(
-        "cd_nm", mask_config.get_double("cd", mask.cd_nm));
-
-    const EuvJson source_config = config.at("source");
-    const std::string shape = source_config.get_string("shape", "circle");
-    if (shape == "annulus") {
-        illumination.shape = EuvIlluminationShape::Annulus;
-    } else if (shape == "dipole") {
-        illumination.shape = EuvIlluminationShape::Dipole;
-    } else {
-        illumination.shape = EuvIlluminationShape::Circle;
-    }
-    illumination.sigma = source_config.get_double("sigma", illumination.sigma);
-
-    const EuvJson optics_config = config.at("optics");
-    pupil.na = optics_config.get_double("na", pupil.na);
-    pupil.defocus_nm = optics_config.get_double(
-        "defocus_nm", optics_config.get_double("defocus", pupil.defocus_nm));
-
-    EuvAerialImage image(mask, illumination, pupil, imaging);
+    const EuvCoreConfig core = parse_core_config(config);
+    const EuvAerialImage image(core.mask, core.illumination, core.pupil,
+                               core.imaging);
     const std::vector<double> aerial = image.intensity_nm();
+    const int width = image.width();
+    const int height = image.height();
+    const double dx_nm = image.dx_nm();
     // 1D pattern: the y spacing equals the x spacing.
-    session.field_store().store("aerial", aerial, image.width(), image.height(),
-                                image.dx_nm(), image.dx_nm());
+    session.field_store().store("aerial", aerial, width, height, dx_nm, dx_nm);
 
     double minimum = 0.0;
     double maximum = 0.0;
@@ -168,26 +371,198 @@ int32_t command_simulate(EuvSession& session, const std::string& request,
                             ? 0.0
                             : total / static_cast<double>(aerial.size());
 
+    const int row_index = height > 0 ? height / 2 : 0;
+    const std::vector<double> aerial_row =
+        centered_row(aerial, width, height, row_index,
+                     center_line_shift(core.mask, dx_nm, width));
+
+    EuvDillParams dose_params = core.physics.dill;
+    dose_params.dose_mJ_cm2 = core.dose;
+    const EuvDillExposure exposure(dose_params);
+    std::vector<double> acid = exposure.expose_grid(
+        aerial_row, width, 1, core.physics.exposure_depth_nm);
+    const EuvPebDiffusion peb(core.physics.peb);
+    acid = peb.diffuse(acid, width, 1, dx_nm);
+    const EuvDevelopment development(core.physics.develop);
+    const std::vector<double> thickness =
+        development.develop_grid(acid, width, 1);
+
+    const EuvMetrics metrics(core.physics.metrics);
+    const std::vector<EuvMetricValue> values = metrics.all_from_profiles(
+        aerial_row, thickness, width, dx_nm, core.nils_threshold,
+        core.physics.resist_threshold);
+    double nils = 0.0;
+    double cd = 0.0;
+    double epe = 0.0;
+    for (const EuvMetricValue& value : values) {
+        if (value.name == "NILS") {
+            nils = value.value;
+        } else if (value.name == "CD") {
+            cd = value.value;
+        } else if (value.name == "EPE") {
+            epe = value.value;
+        }
+    }
+
+    const EuvLineEdgeRoughness ler(core.metrology);
+    const std::vector<double> edge = ler.synthetic_edge(256, core.dose);
+    const EuvLineEdgeRoughness::LerStats ler_stats =
+        ler.measure(edge, core.metrology.edge_sample_nm);
+    const double ler_3sigma = ler_stats.ler_3sigma_nm;
+
     std::ostringstream body;
     body << "{\"status\":\"ok\""
          << ",\"fidelity_level\":\"" << EuvConstants::fidelity_level << "\""
-         << ",\"width\":" << image.width()
-         << ",\"height\":" << image.height()
-         << ",\"dx_nm\":" << format_number(image.dx_nm())
+         << ",\"width\":" << width
+         << ",\"height\":" << height
+         << ",\"dx_nm\":" << format_number(dx_nm)
          << ",\"aerial\":{\"min\":" << format_number(minimum)
          << ",\"max\":" << format_number(maximum)
          << ",\"mean\":" << format_number(mean) << "}"
-         << ",\"notes\":[\"teaching-scale / non-engineering-grade\","
-         << "\"thin-mask approximation at 13.5 nm EUV: absorber phase and "
-            "3D mask effects are ignored; aerial image only, no resist or "
-            "metrology (PR2)\"]}";
+         << ",\"metrics\":{\"cd_nm\":" << format_number(cd)
+         << ",\"nils\":" << format_number(nils)
+         << ",\"epe_nm\":" << format_number(epe)
+         << ",\"ler_3sigma_nm\":" << format_number(ler_3sigma) << "}"
+         << ",\"notes\":[" << json_string(kTeachingNote) << ","
+         << json_string("thin-mask approximation at 13.5 nm EUV: absorber "
+                        "phase and 3D mask effects are ignored; aerial "
+                        "image, resist contour and CD/EPE/LER are taught "
+                        "together, non-engineering-grade")
+         << "," << json_string(kLerTeachingNote)
+         << "]}";
+    out_body = body.str();
+    return EUV_OK;
+}
+
+int32_t command_sweep(EuvSession& session, const std::string& request,
+                      std::string& out_body) {
+    EuvJson document;
+    if (!EuvJson::try_parse(request, document)) {
+        session.set_last_error("sweep: malformed request JSON");
+        return EUV_ERR_INVALID_ARG;
+    }
+    const EuvJson config = document.at("config");
+    if (config.is_null()) {
+        session.set_last_error("sweep: missing config object");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    const std::string axis = document.get_string("axis", "dose");
+    if (axis != "dose" && axis != "focus") {
+        session.set_last_error("sweep: axis must be dose or focus");
+        return EUV_ERR_INVALID_ARG;
+    }
+    const double default_from = axis == "dose" ? 24.0 : -100.0;
+    const double default_to = axis == "dose" ? 36.0 : 100.0;
+    const double from = document.get_double("from", default_from);
+    const double to = document.get_double("to", default_to);
+    const int steps = document.get_int("steps", 5);
+    if (!std::isfinite(from) || !std::isfinite(to) || !(to > from) ||
+        steps < 1 || steps > 11) {
+        session.set_last_error(
+            "sweep: require finite from<to and steps in [1,11]");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    const EuvCoreConfig core = parse_core_config(config);
+    EuvSweepGrid grid;
+    if (axis == "dose") {
+        grid.doses_mJ_cm2 = linspace(from, to, steps);
+        grid.defocus_nm.assign(1, core.pupil.defocus_nm);
+    } else {
+        grid.doses_mJ_cm2.assign(1, core.dose);
+        grid.defocus_nm = linspace(from, to, steps);
+    }
+    grid.target_cd_nm = core.target_cd_nm;
+    grid.row = core.row;
+
+    const EuvProcessSweep sweep(core.mask, core.illumination, core.pupil,
+                                core.imaging, core.physics);
+    const EuvSweepResult result = sweep.run(grid);
+    if (!result.valid || result.cd_nm.size() != static_cast<std::size_t>(steps)) {
+        session.set_last_error("sweep: physics grid did not produce a CD row");
+        return EUV_ERR_DIVERGENCE;
+    }
+
+    std::ostringstream body;
+    body << "{\"status\":\"ok\""
+         << ",\"fidelity_level\":\"" << EuvConstants::fidelity_level << "\""
+         << ",\"axis\":" << json_string(axis)
+         << ",\"steps\":" << steps
+         << ",\"cd_nm\":[";
+    for (std::size_t i = 0u; i < result.cd_nm.size(); ++i) {
+        if (i > 0u) {
+            body << ',';
+        }
+        body << format_number(result.cd_nm[i]);
+    }
+    body << "],\"notes\":[" << json_string(kTeachingNote) << ","
+         << json_string("dose/defocus grid uses teaching-visible resist "
+                        "defaults; non-engineering-grade")
+         << "]}";
+    out_body = body.str();
+    return EUV_OK;
+}
+
+int32_t command_process_window(EuvSession& session,
+                               const std::string& request,
+                               std::string& out_body) {
+    EuvJson document;
+    if (!EuvJson::try_parse(request, document)) {
+        session.set_last_error("process_window: malformed request JSON");
+        return EUV_ERR_INVALID_ARG;
+    }
+    const EuvJson config = document.at("config");
+    if (config.is_null()) {
+        session.set_last_error("process_window: missing config object");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    const EuvCoreConfig core = parse_core_config(config);
+    EuvSweepGrid grid;
+    grid.doses_mJ_cm2.assign({24.0, 27.0, 30.0, 33.0, 36.0});
+    grid.defocus_nm.assign({-100.0, -50.0, 0.0, 50.0, 100.0});
+    grid.target_cd_nm = core.target_cd_nm;
+    grid.row = core.row;
+
+    const EuvProcessSweep sweep(core.mask, core.illumination, core.pupil,
+                                core.imaging, core.physics);
+    const EuvSweepResult cd_grid = sweep.run(grid);
+    const EuvProcessWindowExtractor extractor(grid);
+    const EuvProcessWindowResult window = extractor.extract(cd_grid);
+    if (!window.valid || !cd_grid.valid) {
+        session.set_last_error(
+            "process_window: no teaching-window point within tolerance");
+        return EUV_ERR_DIVERGENCE;
+    }
+    const std::string csv = extractor.to_csv(cd_grid);
+    if (csv.empty()) {
+        session.set_last_error("process_window: Bossung CSV is empty");
+        return EUV_ERR_DIVERGENCE;
+    }
+
+    std::ostringstream body;
+    body << "{\"status\":\"ok\""
+         << ",\"fidelity_level\":\"" << EuvConstants::fidelity_level << "\""
+         << ",\"dof_nm\":" << format_number(window.dof_nm)
+         << ",\"el_percent\":" << format_number(window.el_percent)
+         << ",\"best_dose\":" << format_number(window.best_dose)
+         << ",\"best_focus\":" << format_number(window.best_focus)
+         << ",\"csv\":" << json_string(csv)
+         << ",\"notes\":[" << json_string(kTeachingNote) << ","
+         << json_string("Bossung CSV: fixed teaching grid dose "
+                        "{24,27,30,33,36}, defocus "
+                        "{-100,-50,0,50,100}; non-engineering-grade")
+         << "]}";
     out_body = body.str();
     return EUV_OK;
 }
 
 const EuvCommandEntry kCommands[] = {
     {"version", &command_version},
-    {"simulate", &command_simulate}
+    {"simulate", &command_simulate},
+    {"sweep", &command_sweep},
+    {"process_window", &command_process_window}
 };
 
 EuvCommandHandler find_command(const std::string& name) {
