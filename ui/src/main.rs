@@ -9,6 +9,7 @@
 //! PR3-08 接入指标卡片：simulate 终态事件解析四项指标，固定展示教学级提示。
 
 mod app;
+mod export;
 mod ffi;
 mod panels;
 mod render;
@@ -22,7 +23,7 @@ use panels::{
 use ffi::EuvKernel;
 use render::{HeatmapView, ProfileView};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -78,6 +79,9 @@ fn main() -> eframe::Result<()> {
                 scenarios: ScenarioPanel::new(),
                 sweep: None,
                 sweep_jobs: HashSet::new(),
+                sweep_ranges: HashMap::new(),
+                export_dir: "exports".to_string(),
+                export_status: None,
             }))
         }),
     )
@@ -107,6 +111,10 @@ struct EuvLabApp {
     scenarios: ScenarioPanel,
     sweep: Option<SweepResult>,
     sweep_jobs: HashSet<u64>,
+    // PR3-10：记录每次 sweep 作业请求中的真实轴端点，供 CSV 还原 axis_position。
+    sweep_ranges: HashMap<u64, (f64, f64)>,
+    export_dir: String,
+    export_status: Option<Result<String, String>>,
 }
 
 impl eframe::App for EuvLabApp {
@@ -167,21 +175,29 @@ impl eframe::App for EuvLabApp {
                 // PR3-09：sweep 作业终态只更新扫描复现数据；失败/取消清空。
                 WorkerEvent::Completed { id, json } if self.sweep_jobs.remove(&id) => {
                     match parse_sweep_result_json(&json) {
-                        Ok(data) => {
+                        Ok(mut data) => {
+                            // 用提交时的真实请求端点覆盖内核 envelope 缺省值。
+                            if let Some((from, to)) = self.sweep_ranges.remove(&id) {
+                                data.from = from;
+                                data.to = to;
+                            }
                             self.sweep = Some(data);
                         }
                         Err(e) => {
                             self.sweep = None;
+                            self.sweep_ranges.remove(&id);
                             self.submit_error = Some(format!("扫描结果解析失败：{}", e));
                         }
                     }
                 }
                 WorkerEvent::Failed { id, error } if self.sweep_jobs.remove(&id) => {
                     self.sweep = None;
+                    self.sweep_ranges.remove(&id);
                     self.submit_error = Some(format!("sweep 作业失败：{}", error));
                 }
                 WorkerEvent::Cancelled(id) if self.sweep_jobs.remove(&id) => {
                     self.sweep = None;
+                    self.sweep_ranges.remove(&id);
                     self.submit_error = Some("sweep 已取消，扫描数据已清空。".to_string());
                 }
                 _ => {}
@@ -279,6 +295,7 @@ impl eframe::App for EuvLabApp {
                     let submit_error = &mut self.submit_error;
                     let simulate_jobs = &mut self.simulate_jobs;
                     let sweep_jobs = &mut self.sweep_jobs;
+                    let sweep_ranges = &mut self.sweep_ranges;
                     let process_window_jobs = &mut self.process_window_jobs;
 
                     ui.collapsing("引导场景（PR3-09）", |ui| {
@@ -317,14 +334,14 @@ impl eframe::App for EuvLabApp {
                                                 "已提交 simulate 场景",
                                             ),
                                             "sweep" => match scenario.sweep.as_ref() {
-                                                Some(spec) => submit_scenario_job(
+                                                Some(spec) => submit_sweep_scenario_job(
                                                     task_queue,
                                                     next_job_id,
                                                     submit_error,
                                                     sweep_jobs,
-                                                    JobKind::Sweep,
+                                                    sweep_ranges,
+                                                    spec,
                                                     sweep_request_json(params, spec),
-                                                    "已提交 sweep 场景",
                                                 ),
                                                 None => "场景缺少 sweep 参数，未提交。".to_string(),
                                             },
@@ -523,6 +540,21 @@ impl eframe::App for EuvLabApp {
                 });
             }
 
+            ui.separator();
+            {
+                // PR3-10：导出区只读当前 UI 数据，不重新调用内核。
+                let dir = &mut self.export_dir;
+                let status = &mut self.export_status;
+                let params = &self.params;
+                let metrics = self.metrics.as_ref();
+                let sweep = self.sweep.as_ref();
+                let bossung = self.bossung.as_ref();
+                let field = field_snapshot.as_ref();
+                ui.collapsing("导出（PR3-10）", |ui| {
+                    export::ui(ui, dir, status, params, metrics, sweep, bossung, field);
+                });
+            }
+
             if let Some(err) = &self.submit_error {
                 ui.colored_label(
                     egui::Color32::from_rgb(200, 60, 60),
@@ -599,6 +631,47 @@ fn submit_scenario_job(
             *submit_error = None;
             jobs.insert(id);
             format!("{}（作业 {}）", success, id)
+        }
+        Err(error) => {
+            *submit_error = Some(error.clone());
+            format!("提交失败：{}", error)
+        }
+    }
+}
+
+/// PR3-10：提交 sweep 场景时同时记录请求端点，导出 CSV 时用它还原真实轴位置。
+fn submit_sweep_scenario_job(
+    task_queue: &mut Option<TaskQueue>,
+    next_job_id: &mut u64,
+    submit_error: &mut Option<String>,
+    sweep_jobs: &mut HashSet<u64>,
+    sweep_ranges: &mut HashMap<u64, (f64, f64)>,
+    spec: &SweepSpec,
+    request: Result<String, String>,
+) -> String {
+    let json = match request {
+        Ok(json) => json,
+        Err(error) => {
+            *submit_error = Some(error.clone());
+            return format!("提交失败：{}", error);
+        }
+    };
+    let queue = match task_queue {
+        Some(queue) => queue,
+        None => return "内核 DLL 加载失败，无法运行场景。".to_string(),
+    };
+    let id = *next_job_id;
+    *next_job_id = next_job_id.wrapping_add(1);
+    match queue.submit(JobRequest {
+        id,
+        kind: JobKind::Sweep,
+        json,
+    }) {
+        Ok(()) => {
+            *submit_error = None;
+            sweep_jobs.insert(id);
+            sweep_ranges.insert(id, (spec.from, spec.to));
+            format!("已提交 sweep 场景（作业 {}）", id)
         }
         Err(error) => {
             *submit_error = Some(error.clone());

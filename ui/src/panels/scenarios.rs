@@ -55,12 +55,40 @@ pub struct Scenario {
 }
 
 /// 解析后的 sweep 结果，只保留复现判定所需字段。
+///
+/// PR3-10 新增 `from` / `to`：扫描轴端点来自提交给内核的 sweep 请求，
+/// 用于把 cd_nm 还原成真实的 (axis_position, cd_nm) 数据对。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SweepResult {
     pub axis: String,
     pub cd_nm: Vec<f64>,
     pub steps: usize,
     pub fidelity_level: String,
+    pub from: f64,
+    pub to: f64,
+}
+
+impl SweepResult {
+    /// 第 index 个采样点的轴位置，按内核 linspace(from, to, steps) 还原。
+    /// steps=1 时内核只取 from。
+    pub fn axis_position(&self, index: usize) -> f64 {
+        if self.steps <= 1 {
+            return self.from;
+        }
+        let fraction = index.min(self.steps - 1) as f64 / (self.steps - 1) as f64;
+        self.from + (self.to - self.from) * fraction
+    }
+}
+
+
+/// 内核 `Session.cpp::command_sweep` 在请求未提供 from/to 时使用的默认区间。
+/// 这里只作为 envelope 未回传端点时的兜底；UI 会用真实请求端点覆盖。
+fn default_sweep_range(axis: &str) -> (f64, f64) {
+    if axis == "dose" {
+        (24.0, 36.0)
+    } else {
+        (-100.0, 100.0)
+    }
 }
 
 /// 解析内核 `sweep` 结果 envelope。校验失败返回中文错误。
@@ -117,11 +145,38 @@ pub fn parse_sweep_result_json(text: &str) -> Result<SweepResult, String> {
         return Err("扫描结果的 result.steps 必须大于零。".to_string());
     }
 
+    let range_field = |key: &str| -> Result<Option<f64>, String> {
+        match result.get(key) {
+            None => Ok(None),
+            Some(value) => {
+                let number = value
+                    .as_f64()
+                    .ok_or_else(|| format!("扫描结果的 result.{} 必须是数值。", key))?;
+                if !number.is_finite() {
+                    return Err(format!("扫描结果的 result.{} 不是有限数值。", key));
+                }
+                Ok(Some(number))
+            }
+        }
+    };
+    let (from, to) = match (range_field("from")?, range_field("to")?) {
+        (Some(from), Some(to)) => {
+            if to <= from {
+                return Err("扫描结果的 from 必须小于 to。".to_string());
+            }
+            (from, to)
+        }
+        (None, None) => default_sweep_range(&axis),
+        _ => return Err("扫描结果缺少成对的 from / to。".to_string()),
+    };
+
     Ok(SweepResult {
         axis,
         cd_nm,
         steps,
         fidelity_level,
+        from,
+        to,
     })
 }
 
@@ -507,6 +562,31 @@ mod tests {
         assert_eq!(sweep.cd_nm.len(), 7);
         assert_eq!(sweep.fidelity_level, "teaching_v0.1");
         assert!((sweep.cd_nm[3] - 49.80348895).abs() <= CD_TOLERANCE_NM);
+        // envelope 未回传端点时按内核默认 dose 区间还原轴位置。
+        assert_eq!(sweep.from, 24.0);
+        assert_eq!(sweep.to, 36.0);
+        assert_eq!(sweep.axis_position(0), 24.0);
+        assert_eq!(sweep.axis_position(3), 30.0);
+        assert_eq!(sweep.axis_position(6), 36.0);
+    }
+
+    #[test]
+    fn parse_sweep_result_reads_explicit_axis_range() {
+        let text = SWEEP_SAMPLE.replace(
+            "\"steps\":7",
+            "\"steps\":7,\"from\":20,\"to\":40",
+        );
+        let sweep = parse_sweep_result_json(&text).expect("显式端点解析失败");
+        assert_eq!((sweep.from, sweep.to), (20.0, 40.0));
+        assert_eq!(sweep.axis_position(3), 30.0);
+
+        let focus = SWEEP_SAMPLE
+            .replace("\"axis\":\"dose\"", "\"axis\":\"focus\"")
+            .replace("\"steps\":7", "\"steps\":5,\"from\":-80,\"to\":120");
+        let sweep = parse_sweep_result_json(&focus).expect("focus 端点解析失败");
+        assert_eq!((sweep.from, sweep.to), (-80.0, 120.0));
+        assert_eq!(sweep.axis_position(0), -80.0);
+        assert_eq!(sweep.axis_position(4), 120.0);
     }
 
     #[test]
