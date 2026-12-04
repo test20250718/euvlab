@@ -2,21 +2,22 @@
 //!
 //! PR0-08 的 DLL 路径解析与错误展示保持不变；PR3-03 在此接入后台任务队列：
 //! UI 线程只提交作业、轮询事件、取消，实际 kernel.exec 在 worker 线程执行。
-//! PR3-04 接入参数面板：提交 simulate 前统一校验并克隆请求字符串，避免同时
-//! 可变借用 params 与 task_queue。PR3-05 接入 aerial 热图：每帧读取队列中的
-//! 可选场快照，由 HeatmapView 自行判断是否需要重建纹理。轮廓 / Bossung /
-//! 指标卡片仍留待后续卡片。
+//! PR3-04 接入参数面板：提交 simulate / process-window 前统一校验并克隆请求字符串，
+//! 避免同时可变借用 params 与 task_queue。PR3-05 接入 aerial 热图：每帧读取队列中的
+//! 可选场快照，由 HeatmapView 自行判断是否需要重建纹理。PR3-06 接入胶轮廓与 CD。
+//! PR3-07 接入 Bossung 面板：解析 process-window 结果并支持点击回写参数。
 
 mod app;
 mod ffi;
 mod panels;
 mod render;
 
-use app::{JobKind, JobRequest, TaskQueue};
+use app::{JobKind, JobRequest, TaskQueue, WorkerEvent};
 use eframe::egui;
-use panels::ParamsPanel;
+use panels::{parse_result_json, BossungData, BossungView, ParamsPanel};
 use ffi::EuvKernel;
 use render::{HeatmapView, ProfileView};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -59,6 +60,11 @@ fn main() -> eframe::Result<()> {
                 params: ParamsPanel::new(),
                 heatmap: HeatmapView::default(),
                 profile: ProfileView::default(),
+                bossung: None,
+                bossung_view: BossungView::default(),
+                bossung_error: None,
+                bossung_writeback: None,
+                process_window_jobs: HashSet::new(),
             }))
         }),
     )
@@ -73,14 +79,51 @@ struct EuvLabApp {
     params: ParamsPanel,
     heatmap: HeatmapView,
     profile: ProfileView,
+    bossung: Option<BossungData>,
+    bossung_view: BossungView,
+    bossung_error: Option<String>,
+    bossung_writeback: Option<Result<String, String>>,
+    // 只把 process-window 作业的终态事件用于 Bossung 状态更新。
+    process_window_jobs: HashSet<u64>,
 }
 
 impl eframe::App for EuvLabApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 每帧排空 worker 事件；用带延迟的重绘避免空闲时 CPU 空转，
         // 同时保证后台事件在约 50 ms 内反映到界面。
-        if let Some(queue) = self.task_queue.as_mut() {
-            let _ = queue.poll();
+        let events = match self.task_queue.as_mut() {
+            Some(queue) => queue.poll(),
+            None => Vec::new(),
+        };
+        // Completed 事件携带的 json 就是该作业写入 TaskQueue 的最近结果快照。
+        // 先消费事件再取场引用，避免同时持有队列的可变借用与不可变引用。
+        for event in events {
+            match event {
+                WorkerEvent::Completed { id, json } if self.process_window_jobs.remove(&id) => {
+                    match parse_result_json(&json) {
+                        Ok(data) => {
+                            self.bossung = Some(data);
+                            self.bossung_error = None;
+                        }
+                        // 解析失败保留旧数据与其余状态，只显示错误。
+                        Err(e) => {
+                            self.bossung_error = Some(format!("Bossung 结果解析失败：{}", e));
+                        }
+                    }
+                }
+                WorkerEvent::Failed { id, error } if self.process_window_jobs.remove(&id) => {
+                    self.bossung = None;
+                    self.bossung_error = Some(format!("process-window 作业失败：{}", error));
+                    self.bossung_writeback = None;
+                }
+                WorkerEvent::Cancelled(id) if self.process_window_jobs.remove(&id) => {
+                    self.bossung = None;
+                    self.bossung_error =
+                        Some("process-window 已取消，Bossung 数据已清空。".to_string());
+                    self.bossung_writeback = None;
+                }
+                _ => {}
+            }
         }
         // field() 只返回引用；这里克隆一份供本帧 UI 使用，避免与队列可变借用冲突。
         let field_snapshot = self
@@ -180,6 +223,31 @@ impl eframe::App for EuvLabApp {
                             }
                         }
                     }
+                    if ui.button("运行 process-window").clicked() {
+                        match process_window_request_json(&self.params) {
+                            Ok(json) => {
+                                let id = self.next_job_id;
+                                self.next_job_id = self.next_job_id.wrapping_add(1);
+                                self.process_window_jobs.insert(id);
+                                let job = JobRequest {
+                                    id,
+                                    kind: JobKind::ProcessWindow,
+                                    json,
+                                };
+                                match queue.submit(job) {
+                                    Ok(()) => {
+                                        self.submit_error = None;
+                                        self.bossung_error = None;
+                                    }
+                                    Err(e) => {
+                                        self.process_window_jobs.remove(&id);
+                                        self.submit_error = Some(e);
+                                    }
+                                }
+                            }
+                            Err(e) => self.submit_error = Some(e),
+                        }
+                    }
                     if ui.button("取消").clicked() {
                         queue.cancel();
                         self.submit_error = None;
@@ -197,6 +265,7 @@ impl eframe::App for EuvLabApp {
                 None => {
                     ui.add_enabled(false, egui::Button::new("运行 version"));
                     ui.add_enabled(false, egui::Button::new("运行 simulate"));
+                    ui.add_enabled(false, egui::Button::new("运行 process-window"));
                     ui.add_enabled(false, egui::Button::new("取消"));
                     ui.label("任务队列不可用：内核 DLL 加载失败，按钮已禁用。");
                 }
@@ -218,6 +287,40 @@ impl eframe::App for EuvLabApp {
                 );
             });
 
+            ui.separator();
+            {
+                let bossung = self.bossung.as_ref();
+                let bossung_view = &mut self.bossung_view;
+                let params = &mut self.params;
+                let bossung_error = &self.bossung_error;
+                let writeback = &mut self.bossung_writeback;
+                ui.collapsing("Bossung 工艺窗口", |ui| {
+                    if let Some(err) = bossung_error {
+                        ui.colored_label(egui::Color32::from_rgb(200, 60, 60), err);
+                    }
+                    bossung_view.ui(ui, bossung, &mut |dose, focus| {
+                        *writeback = Some(
+                            params
+                                .set_value("source.dose", dose)
+                                .and_then(|_| params.set_value("optics.defocus", focus))
+                                .map(|_| {
+                                    format!("已回写 dose={:.4} / defocus={:.4}", dose, focus)
+                                })
+                                .map_err(|e| format!("回写参数失败：{}", e)),
+                        );
+                    });
+                    match &*writeback {
+                        Some(Ok(message)) => {
+                            ui.colored_label(egui::Color32::from_rgb(40, 150, 70), message);
+                        }
+                        Some(Err(message)) => {
+                            ui.colored_label(egui::Color32::from_rgb(200, 60, 60), message);
+                        }
+                        None => {}
+                    }
+                });
+            }
+
             if let Some(err) = &self.submit_error {
                 ui.colored_label(
                     egui::Color32::from_rgb(200, 60, 60),
@@ -229,6 +332,22 @@ impl eframe::App for EuvLabApp {
             ui.label("长任务在 worker 线程执行；取消是队列级/协作式，不强制中断 C 调用。");
         });
     }
+}
+
+/// 先校验参数，再用参数面板导出的 config 组装 process-window 请求。
+/// 不修改 params.rs：to_config_json() 已提供与内核同 schema 的 config。
+fn process_window_request_json(params: &ParamsPanel) -> Result<String, String> {
+    params
+        .validate()
+        .map_err(|errors| format!("参数校验失败：{}", errors.join("；")))?;
+    let config_text = params.to_config_json()?;
+    let config: serde_json::Value = serde_json::from_str(&config_text)
+        .map_err(|e| format!("配置解析失败：{}", e))?;
+    let request = serde_json::json!({
+        "cmd": "process_window",
+        "config": config,
+    });
+    serde_json::to_string(&request).map_err(|e| format!("请求序列化失败：{}", e))
 }
 
 /// DLL lookup order: `EUV_DLL_PATH` > same directory as the executable >
