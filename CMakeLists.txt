@@ -64,6 +64,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/dynamics/StageSync.cpp
     core/src/dynamics/DoseLoop.cpp
     core/src/dynamics/Drift.cpp
+    core/src/dynamics/Faults.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -129,6 +130,7 @@ set(EUVLAB_TESTS
     test_stage_sync
     test_dose_loop
     test_drift
+    test_faults
     test_cli_fullchain
 )
 
