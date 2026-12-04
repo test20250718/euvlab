@@ -1,13 +1,14 @@
-//! PR0-08: minimal eframe shell for EUV Lab.
+//! PR3-01: Rust project structure layering for EUV Lab.
 //!
-//! The only job of this card is to prove the UI -> kernel link: load the DLL
-//! through `ffi::EuvKernel`, show the kernel version in the window, and show a
-//! readable in-app error when the DLL is missing. No panels, no rendering and
-//! no worker queue are added here (those belong to PR3).
-//!
-//! Independently written; no code or assets are copied from latticeKernel.
+//! The verified PR0-08 behaviour is preserved: load the DLL through
+//! `ffi::EuvKernel`, show the kernel version in the window, and show a
+//! readable in-app error when the DLL is missing. Panels, rendering and
+//! worker logic remain in their own skeleton modules for later cards.
 
+mod app;
 mod ffi;
+mod panels;
+mod render;
 
 use eframe::egui;
 use ffi::EuvKernel;

@@ -1,8 +1,7 @@
 //! PR0-08 FFI wrapper for the frozen C ABI declared in `core/include/euv/api.h`.
 //!
 //! This is an independent implementation written from scratch for EUV Lab.
-//! No code, data structure, shader or file is copied from latticeKernel; the
-//! only contract used here is the frozen `euv_*` C ABI.
+//! The only contract used here is the frozen `euv_*` C ABI.
 //!
 //! Design rules (ADR-04 / task card §0):
 //!   - Only POD types cross the ABI.
@@ -10,6 +9,7 @@
 //!     immediately; no borrowed pointer is ever stored or returned.
 //!   - Missing DLL / missing symbols yield readable `Err(String)` values that
 //!     include the DLL path. No `unwrap`/`expect` on the FFI path, no panics.
+#![allow(dead_code)]
 
 use libloading::{Library, Symbol};
 use std::ffi::{CStr, CString};
@@ -145,7 +145,7 @@ unsafe fn copy_cstr(ptr: *const c_char, what: &str) -> Result<String, String> {
 
 /// Smoke test: loads the DLL named by `EUV_DLL_PATH` and asserts a non-empty
 /// version string. Skips (returns Ok) when the variable is unset so that the
-/// suite is portable. No latticeKernel path is hardcoded anywhere.
+/// suite is portable. No private kernel path is hardcoded anywhere.
 #[cfg(test)]
 mod tests {
     use super::EuvKernel;

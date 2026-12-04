@@ -3,8 +3,10 @@ name = "euvlab-ui"
 version = "0.1.0"
 edition = "2021"
 
-# PR0-08: minimal eframe shell + libloading FFI wrapper.
-# Only the two dependencies required by this card are declared.
+# PR3-01：Rust 项目结构分层；独立实现、不复制 latticeKernel。
+# 保留 eframe/libloading 基础依赖，并为后续 JSON 配置/结果处理预置 serde。
 [dependencies]
 eframe = "0.31"
 libloading = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
