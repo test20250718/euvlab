@@ -3,7 +3,9 @@
 //! PR0-08 的 DLL 路径解析与错误展示保持不变；PR3-03 在此接入后台任务队列：
 //! UI 线程只提交作业、轮询事件、取消，实际 kernel.exec 在 worker 线程执行。
 //! PR3-04 接入参数面板：提交 simulate 前统一校验并克隆请求字符串，避免同时
-//! 可变借用 params 与 task_queue。热图 / 轮廓 / Bossung / 指标卡片仍留待后续卡片。
+//! 可变借用 params 与 task_queue。PR3-05 接入 aerial 热图：每帧读取队列中的
+//! 可选场快照，由 HeatmapView 自行判断是否需要重建纹理。轮廓 / Bossung /
+//! 指标卡片仍留待后续卡片。
 
 mod app;
 mod ffi;
@@ -14,6 +16,7 @@ use app::{JobKind, JobRequest, TaskQueue};
 use eframe::egui;
 use panels::ParamsPanel;
 use ffi::EuvKernel;
+use render::HeatmapView;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -54,6 +57,7 @@ fn main() -> eframe::Result<()> {
                 next_job_id: 1,
                 submit_error: None,
                 params: ParamsPanel::new(),
+                heatmap: HeatmapView::default(),
             }))
         }),
     )
@@ -66,6 +70,7 @@ struct EuvLabApp {
     next_job_id: u64,
     submit_error: Option<String>,
     params: ParamsPanel,
+    heatmap: HeatmapView,
 }
 
 impl eframe::App for EuvLabApp {
@@ -75,6 +80,12 @@ impl eframe::App for EuvLabApp {
         if let Some(queue) = self.task_queue.as_mut() {
             let _ = queue.poll();
         }
+        // field() 只返回引用；这里克隆一份供本帧 UI 使用，避免与队列可变借用冲突。
+        let field_snapshot = self
+            .task_queue
+            .as_ref()
+            .and_then(|queue| queue.field())
+            .cloned();
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -168,6 +179,12 @@ impl eframe::App for EuvLabApp {
                     ui.label("任务队列不可用：内核 DLL 加载失败，按钮已禁用。");
                 }
             }
+
+            ui.separator();
+            ui.collapsing("Aerial 热图（PR3-05）", |ui| {
+                self.heatmap.ui(ctx, ui, field_snapshot.as_ref());
+            });
+
             if let Some(err) = &self.submit_error {
                 ui.colored_label(
                     egui::Color32::from_rgb(200, 60, 60),

@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use crate::ffi::EuvKernel;
+use crate::ffi::{EuvKernel, FieldSnapshot};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
@@ -52,10 +52,16 @@ impl fmt::Display for JobStatus {
 }
 
 /// worker 回传给 UI 的事件。
-#[derive(Debug, Clone, PartialEq, Eq)]
+// FieldSnapshot 含 f32，只能派生 PartialEq；事件比较仍可用于测试与调试。
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkerEvent {
     Started(u64),
     Progress { id: u64, phase: String },
+    // 场快照是可选可视化数据：成功后先于 Completed 回传，失败不影响作业结果。
+    Field {
+        id: u64,
+        snapshot: FieldSnapshot,
+    },
     Completed { id: u64, json: String },
     Failed { id: u64, error: String },
     Cancelled(u64),
@@ -72,6 +78,7 @@ enum WorkerCommand {
 pub fn apply_event(
     status: &mut JobStatus,
     last_result: &mut Option<String>,
+    field: &mut Option<FieldSnapshot>,
     event: WorkerEvent,
 ) {
     match event {
@@ -83,6 +90,10 @@ pub fn apply_event(
         WorkerEvent::Progress { phase, .. } => {
             *status = JobStatus::Running { phase };
         }
+        WorkerEvent::Field { snapshot, .. } => {
+            // 与 PR3-03 回滚语义一致：只有成功作业的主结果和场快照同时保留。
+            *field = Some(snapshot);
+        }
         WorkerEvent::Completed { json, .. } => {
             *status = JobStatus::Done;
             *last_result = Some(json);
@@ -90,10 +101,12 @@ pub fn apply_event(
         WorkerEvent::Failed { error, .. } => {
             *status = JobStatus::Failed(error);
             *last_result = None;
+            *field = None;
         }
         WorkerEvent::Cancelled(_) => {
             *status = JobStatus::Cancelled;
             *last_result = None;
+            *field = None;
         }
     }
 }
@@ -110,6 +123,7 @@ pub struct TaskQueue {
     live_handle: Arc<Mutex<Option<i32>>>,
     status: JobStatus,
     last_result: Option<String>,
+    field: Option<FieldSnapshot>,
 }
 
 impl TaskQueue {
@@ -142,6 +156,7 @@ impl TaskQueue {
             live_handle,
             status: JobStatus::Idle,
             last_result: None,
+            field: None,
         }
     }
 
@@ -181,7 +196,12 @@ impl TaskQueue {
         loop {
             match self.rx.try_recv() {
                 Ok(event) => {
-                    apply_event(&mut self.status, &mut self.last_result, event.clone());
+                    apply_event(
+                        &mut self.status,
+                        &mut self.last_result,
+                        &mut self.field,
+                        event.clone(),
+                    );
                     drained.push(event);
                 }
                 Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => break,
@@ -200,6 +220,16 @@ impl TaskQueue {
 
     pub fn take_last_result(&mut self) -> Option<String> {
         self.last_result.take()
+    }
+
+    /// 当前可选 aerial 场快照；失败/取消后为 None。
+    pub fn field(&self) -> Option<&FieldSnapshot> {
+        self.field.as_ref()
+    }
+
+    /// 取出当前场快照，避免 UI 侧长期持有。
+    pub fn take_field(&mut self) -> Option<FieldSnapshot> {
+        self.field.take()
     }
 }
 
@@ -272,17 +302,30 @@ fn run_worker(
         if cancel_flag.load(Ordering::SeqCst) {
             let _ = events.send(WorkerEvent::Cancelled(job.id));
         } else {
-            let event = match outcome {
-                Ok(json) => WorkerEvent::Completed {
-                    id: job.id,
-                    json,
-                },
-                Err(e) => WorkerEvent::Failed {
-                    id: job.id,
-                    error: e.to_string(),
-                },
-            };
-            let _ = events.send(event);
+            match outcome {
+                Ok(json) => {
+                    // PR3-05：热图是可选可视化数据。只有 Simulate / ProcessWindow
+                    // 作业成功后尝试获取；euv_field 失败不使作业失败。
+                    if matches!(job.kind, JobKind::Simulate | JobKind::ProcessWindow) {
+                        if let Ok(snapshot) = session.field("aerial") {
+                            let _ = events.send(WorkerEvent::Field {
+                                id: job.id,
+                                snapshot,
+                            });
+                        }
+                    }
+                    let _ = events.send(WorkerEvent::Completed {
+                        id: job.id,
+                        json,
+                    });
+                }
+                Err(e) => {
+                    let _ = events.send(WorkerEvent::Failed {
+                        id: job.id,
+                        error: e.to_string(),
+                    });
+                }
+            }
         }
 
         {
@@ -311,8 +354,14 @@ mod tests {
     fn apply_event_queued_running_completed_done() {
         let mut status = JobStatus::Queued;
         let mut last_result: Option<String> = None;
+        let mut field: Option<FieldSnapshot> = None;
 
-        apply_event(&mut status, &mut last_result, WorkerEvent::Started(1));
+        apply_event(
+            &mut status,
+            &mut last_result,
+            &mut field,
+            WorkerEvent::Started(1),
+        );
         assert_eq!(
             status,
             JobStatus::Running {
@@ -322,6 +371,7 @@ mod tests {
         apply_event(
             &mut status,
             &mut last_result,
+            &mut field,
             WorkerEvent::Progress {
                 id: 1,
                 phase: "执行中".to_string(),
@@ -336,6 +386,7 @@ mod tests {
         apply_event(
             &mut status,
             &mut last_result,
+            &mut field,
             WorkerEvent::Completed {
                 id: 1,
                 json: "{\"version\":\"0.3\"}".to_string(),
@@ -351,10 +402,12 @@ mod tests {
             phase: "执行中".to_string(),
         };
         let mut last_result = Some("上次的成功结果".to_string());
+        let mut field = Some(sample_field());
 
         apply_event(
             &mut status,
             &mut last_result,
+            &mut field,
             WorkerEvent::Failed {
                 id: 2,
                 error: "执行出错".to_string(),
@@ -362,6 +415,7 @@ mod tests {
         );
         assert_eq!(status, JobStatus::Failed("执行出错".to_string()));
         assert_eq!(last_result, None);
+        assert_eq!(field, None, "失败后不应保留旧场快照");
     }
 
     #[test]
@@ -370,9 +424,54 @@ mod tests {
             phase: "执行中".to_string(),
         };
         let mut last_result = Some("上次的成功结果".to_string());
+        let mut field = Some(sample_field());
 
-        apply_event(&mut status, &mut last_result, WorkerEvent::Cancelled(3));
+        apply_event(
+            &mut status,
+            &mut last_result,
+            &mut field,
+            WorkerEvent::Cancelled(3),
+        );
         assert_eq!(status, JobStatus::Cancelled);
+        assert_eq!(last_result, None);
+        assert_eq!(field, None, "取消后不应保留旧场快照");
+    }
+
+    fn sample_field() -> FieldSnapshot {
+        FieldSnapshot {
+            data: vec![0.0, 1.0],
+            width: 2,
+            height: 1,
+            dx_nm: 1.0,
+            dy_nm: 1.0,
+        }
+    }
+
+    #[test]
+    fn apply_event_field_writes_snapshot() {
+        let mut status = JobStatus::Running {
+            phase: "执行中".to_string(),
+        };
+        let mut last_result: Option<String> = None;
+        let mut field: Option<FieldSnapshot> = None;
+        let snapshot = sample_field();
+
+        apply_event(
+            &mut status,
+            &mut last_result,
+            &mut field,
+            WorkerEvent::Field {
+                id: 4,
+                snapshot: snapshot.clone(),
+            },
+        );
+        assert_eq!(field, Some(snapshot));
+        assert_eq!(
+            status,
+            JobStatus::Running {
+                phase: "执行中".to_string()
+            }
+        );
         assert_eq!(last_result, None);
     }
 
@@ -414,6 +513,65 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         collected
+    }
+
+    /// 真实 simulate 作业的场快照回传探针：确认不是只在单测里伪造 FieldSnapshot。
+    #[test]
+    fn real_dll_simulate_returns_aerial_field() {
+        let kernel = match load_kernel_or_skip() {
+            Some(kernel) => kernel,
+            None => return,
+        };
+        let config = r#"{
+            "mode":"teaching",
+            "source":{"shape":"circle","sigma":0.3,"dose":30.0,"wavelength":13.5},
+            "mask":{"type":"1d_line_space","pitch":100.0,"cd":50.0},
+            "optics":{"na":0.33,"defocus":0.0},
+            "resist":{
+                "dill":{"a":0.001,"b":0.05,"c":0.5,"thickness_nm":30.0},
+                "peb":{"diffusion_nm":5.0,"reaction_rate":0.02,"dt":1.0},
+                "develop":{"threshold":0.7,"mack_n":4.0,"mack_m":0.0,"develop_time":30.0},
+                "shot_noise":{"enabled":true,"seed":12345}
+            },
+            "metrology":{
+                "target_cd_nm":50.0,
+                "cd":{"target_nm":50.0},
+                "nils":{"threshold":0.3},
+                "ler":{"seed":12345,"amplitude_nm":1.0,"edge_sample_nm":2.0,"correlation_length_nm":20.0}
+            }
+        }"#;
+        let request = format!("{{\"cmd\":\"simulate\",\"config\":{}}}", config);
+        let mut queue = TaskQueue::new(kernel);
+        match queue.submit(JobRequest {
+            id: 99,
+            kind: JobKind::Simulate,
+            json: request,
+        }) {
+            Ok(()) => {}
+            Err(e) => panic!("提交 simulate 失败：{}", e),
+        }
+        let events = wait_for_terminal_events(&mut queue, 1, Duration::from_secs(5));
+        assert!(
+            events.iter().any(|e| matches!(e, WorkerEvent::Completed { id: 99, .. })),
+            "simulate 应完成，实际事件：{:?}",
+            events
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, WorkerEvent::Field { id: 99, .. })),
+            "simulate 应回传 aerial 场快照，实际事件：{:?}",
+            events
+        );
+        let snapshot = match queue.field() {
+            Some(s) => s,
+            None => panic!("TaskQueue 应保留 aerial 场快照"),
+        };
+        assert_eq!(snapshot.width, 64);
+        assert_eq!(snapshot.height, 64);
+        assert_eq!(snapshot.data.len(), 4096);
+        match queue.last_result() {
+            Some(json) => assert!(json.contains("cd_nm"), "结果应含 CD 指标：{}", json),
+            None => panic!("完成作业后 last_result 不应为空"),
+        }
     }
 
     #[test]
