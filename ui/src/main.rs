@@ -14,6 +14,9 @@ mod ffi;
 mod panels;
 mod render;
 
+#[cfg(test)]
+mod acceptance;
+
 use app::{JobKind, JobRequest, TaskQueue, WorkerEvent};
 use eframe::egui;
 use panels::{
