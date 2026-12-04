@@ -110,6 +110,21 @@ set(EUVLAB_TESTS
     test_process_window
     test_mask_io
 )
+
+# PR2-09: the seven mechanism red lines are a single self-contained exe.
+# It compiles all physics/commands TUs directly (not linked to euv_core) so the
+# red-line suite is independent of API-layer changes.
+add_executable(test_redlines core/tests/redlines/test_redlines.cpp
+    core/src/physics/Source.cpp core/src/physics/Illumination.cpp
+    core/src/physics/Mask.cpp core/src/physics/Pupil.cpp
+    core/src/physics/Imaging.cpp core/src/physics/Resist.cpp
+    core/src/physics/Stochastics.cpp core/src/physics/Peb.cpp
+    core/src/physics/Develop.cpp core/src/physics/Metrology.cpp
+    core/src/physics/Metrics.cpp core/src/math/Fft.cpp
+    core/src/api/Commands/Sweep.cpp)
+target_include_directories(test_redlines PRIVATE ${EUVLAB_INCLUDE_DIRS})
+add_test(NAME test_redlines COMMAND test_redlines
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 foreach(test_name IN LISTS EUVLAB_TESTS)
     add_executable(${test_name} core/tests/${test_name}.cpp)
     target_link_libraries(${test_name} PRIVATE euv_core)

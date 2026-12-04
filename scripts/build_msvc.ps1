@@ -183,6 +183,21 @@ try {
         Invoke-BuildStep "build $name.exe" $cl ($common + @((Join-Path $repo "core\tests\$name.cpp")) + $coreObjects + @("/Fe:$exe"))
     }
 
+    # PR2-09 red lines: self-contained exe compiling the physics/commands TUs
+    # directly (independent of the API layer). Built from its own source path.
+    $redlinesExe = Join-Path $build 'test_redlines.exe'
+    $redlinesSources = @(
+        'core\tests\redlines\test_redlines.cpp',
+        'core\src\physics\Source.cpp', 'core\src\physics\Illumination.cpp',
+        'core\src\physics\Mask.cpp', 'core\src\physics\Pupil.cpp',
+        'core\src\physics\Imaging.cpp', 'core\src\physics\Resist.cpp',
+        'core\src\physics\Stochastics.cpp', 'core\src\physics\Peb.cpp',
+        'core\src\physics\Develop.cpp', 'core\src\physics\Metrology.cpp',
+        'core\src\physics\Metrics.cpp', 'core\src\math\Fft.cpp',
+        'core\src\api\Commands\Sweep.cpp'
+    ) | ForEach-Object { Join-Path $repo $_ }
+    Invoke-BuildStep 'build test_redlines.exe' $cl ($common + $redlinesSources + @("/Fe:$redlinesExe"))
+
     # Some sandboxes refuse to execute freshly built binaries located under the
     # workspace tree (they exit 5 before main() runs). Artifacts still live in
     # build_manual\; tests are staged into a temp directory and run from there,
@@ -207,7 +222,20 @@ try {
         if ($failed.Count -gt 0) {
             throw "C++ test(s) failed: $($failed -join ', ')"
         }
-        Write-Host "All $($testNames.Count) C++ tests passed."
+        # Run the red-line suite as well (built from its own source path above).
+        $redlinesStaged = Join-Path $stage 'test_redlines.exe'
+        Copy-Item -LiteralPath $redlinesExe -Destination $redlinesStaged -Force
+        Write-Host "==> run test_redlines (7 mechanism red lines)"
+        & $redlinesStaged
+        $code = $LASTEXITCODE
+        if ($code -ne 0) {
+            Write-Host "    FAIL test_redlines (exit $code)"
+            $failed += 'test_redlines'
+        }
+        if ($failed.Count -gt 0) {
+            throw "C++ test(s) failed: $($failed -join ', ')"
+        }
+        Write-Host "All $($testNames.Count) C++ tests + test_redlines passed."
     } finally {
         Pop-Location
         Remove-Item -LiteralPath $stage -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
