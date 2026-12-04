@@ -62,6 +62,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/calib/DeviationReport.cpp
     core/src/dynamics/Timeline.cpp
     core/src/dynamics/StageSync.cpp
+    core/src/dynamics/DoseLoop.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -125,6 +126,7 @@ set(EUVLAB_TESTS
     test_no_data_mode
     test_timeline
     test_stage_sync
+    test_dose_loop
     test_cli_fullchain
 )
 
