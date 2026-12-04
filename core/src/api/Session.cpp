@@ -121,6 +121,19 @@ std::string format_number(double value) {
  */
 const char kTeachingNote[] = "teaching-scale / non-engineering-grade";
 const char kLerTeachingNote[] = "LER from synthetic edge, teaching-scale";
+
+/*
+ * PR4-07 无数据模式：只判断标定数据可用性，不复用 fit_compare 的物理计算。
+ * 文案固定，避免 UI/CLI 在缺数据时误把教学演示 CD 当成标定结论。
+ */
+const char kNoCalibrationNotice[] =
+    "无标定数据；仅显示趋势；不输出绝对 CD 预测";
+const char kCalibrationDataNotice[] =
+    "已有标定数据，可用于实测与预测对比/拟合；仍为教学级 L0、非工程级，"
+    "不作为工程级 CD 预测结论";
+const char kNoDataTeachingNote[] =
+    "教学级 L0 / 非工程级：calibration_status 只判断数据可用性，不执行物理计算；"
+    "simulate 的教学演示结果不构成标定结论。";
 constexpr double kTeachingDillC = 0.5;
 constexpr double kTeachingDevelopThreshold = 0.7;
 constexpr double kTeachingPebReactionRate = 0.02;
@@ -571,6 +584,83 @@ int32_t command_fit_compare(EuvSession& session, const std::string& request,
     return EUV_OK;
 }
 
+/*
+ * PR4-07: 数据可用性探测。只做 CSV 结构校验与计数，绝不进入 EuvProcessSweep
+ * 或其它物理路径；因此无数据时不存在"顺手算出 CD"的可能。
+ * absolute_cd_prediction 恒为 JSON null：本命令从不给出绝对 CD 数值。
+ */
+std::string calibration_status_body(const std::string& status,
+                                    const std::string& notice,
+                                    std::size_t measurement_count,
+                                    bool has_measurements) {
+    std::ostringstream body;
+    body << "{\"status\":" << json_string(status)
+         << ",\"fidelity_level\":\"" << EuvConstants::fidelity_level << "\""
+         << ",\"notice\":" << json_string(notice)
+         << ",\"allowed\":[\"trend\",\"sensitivity\",\"shape\"";
+    if (has_measurements) {
+        body << ",\"comparison\",\"fit\"";
+    }
+    body << "]"
+         << ",\"absolute_cd_prediction\":null";
+    if (has_measurements) {
+        body << ",\"measurement_count\":" << measurement_count;
+    }
+    body << ",\"notes\":[" << json_string(kTeachingNote) << ","
+         << json_string(kNoDataTeachingNote) << "]}";
+    return body.str();
+}
+
+int32_t command_calibration_status(EuvSession& session,
+                                   const std::string& request,
+                                   std::string& out_body) {
+    EuvJson document;
+    if (!EuvJson::try_parse(request, document)) {
+        session.set_last_error("calibration_status: malformed request JSON");
+        return EUV_ERR_INVALID_ARG;
+    }
+    const nlohmann::json& root = document.raw();
+    if (!root.is_object()) {
+        session.set_last_error("calibration_status: request JSON must be an object");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    // 契约只把"字段缺失 / 空字符串"视为无数据；数字、null、数组等类型必须报错，
+    // 否则 EuvJson::get_string 的类型回退会把非法请求静默降级成 trend_only。
+    const auto measurements_it = root.find("measurements");
+    if (measurements_it == root.end() ||
+        (measurements_it->is_string() &&
+         measurements_it->get<std::string>().empty())) {
+        out_body = calibration_status_body("trend_only", kNoCalibrationNotice,
+                                           0u, false);
+        return EUV_OK;
+    }
+    if (!measurements_it->is_string()) {
+        session.set_last_error(
+            "calibration_status: measurements must be a JSON string");
+        return EUV_ERR_INVALID_ARG;
+    }
+    const std::string measurements = measurements_it->get<std::string>();
+
+    EuvMeasurementSet measurement_set;
+    std::string csv_error;
+    if (!EuvMeasurementCsv::parse(measurements, measurement_set, &csv_error)) {
+        session.set_last_error("calibration_status: invalid measurements CSV: " +
+                               csv_error);
+        return EUV_ERR_INVALID_ARG;
+    }
+    if (measurement_set.points.empty()) {
+        session.set_last_error(
+            "calibration_status: invalid measurements CSV: 没有数据行");
+        return EUV_ERR_INVALID_ARG;
+    }
+
+    out_body = calibration_status_body(
+        "calibration_data_available", kCalibrationDataNotice,
+        measurement_set.points.size(), true);
+    return EUV_OK;
+}
+
 int32_t command_simulate(EuvSession& session, const std::string& request,
                          std::string& out_body) {
     EuvJson document;
@@ -810,7 +900,8 @@ const EuvCommandEntry kCommands[] = {
     {"simulate", &command_simulate},
     {"sweep", &command_sweep},
     {"process_window", &command_process_window},
-    {"fit_compare", &command_fit_compare}
+    {"fit_compare", &command_fit_compare},
+    {"calibration_status", &command_calibration_status}
 };
 
 EuvCommandHandler find_command(const std::string& name) {
@@ -885,7 +976,13 @@ int32_t EuvSession::execute(const char* json) {
                                            : last_error_;
             return report_failure(*this, status, detail);
         }
-        set_last_result(EuvResult::success(reply));
+        // PR4-07: carry the honesty statement in the envelope notes as well;
+        // existing commands keep their byte-identical empty notes array.
+        const std::vector<std::string> notes =
+            command == "calibration_status"
+                ? std::vector<std::string>{kTeachingNote, kNoDataTeachingNote}
+                : std::vector<std::string>();
+        set_last_result(EuvResult::success(reply, notes));
         return status;
     } catch (...) {
         // Nothing may escape across the C ABI.

@@ -119,6 +119,7 @@ set(EUVLAB_TESTS
     test_lm_fit
     test_uncertainty
     test_deviation_report
+    test_no_data_mode
     test_cli_fullchain
 )
 

@@ -30,6 +30,8 @@
 #include <sstream>
 #include <string>
 
+#include "Json.h"
+
 namespace {
 
 const int kExitOk = 0;
@@ -44,6 +46,7 @@ void print_usage(FILE* stream) {
         "  euvcli simulate --config <path>\n"
         "  euvcli sweep --config <path> --axis <dose|focus> --from <v> --to <v> --steps <n>\n"
         "  euvcli process-window --config <path>\n"
+        "  euvcli calibration-status [--measurements <path>]\n"
         "  euvcli --help\n"
         "\n"
         "Commands:\n"
@@ -52,12 +55,14 @@ void print_usage(FILE* stream) {
         "                       the full-chain result JSON (teaching-scale).\n"
         "  sweep                Scan dose or focus; steps must be in [1,11].\n"
         "  process-window       Fixed 5x5 Bossung grid; JSON includes the CSV.\n"
+        "  calibration-status   Check calibration data availability; without\n"
+        "                       --measurements: trend-only, no absolute CD prediction.\n"
         "  --help (or no args)  Show this help.\n"
         "\n"
         "Exit codes:\n"
         "  0 = success\n"
         "  2 = usage error (unknown command or bad arguments)\n"
-        "  3 = input file error (config file missing or unreadable)\n"
+        "  3 = input file error (config/measurements file missing or unreadable)\n"
         "  4 = kernel execution error (euv_exec did not return EUV_OK)\n",
         stream);
 }
@@ -80,20 +85,27 @@ ExecReply exec_command(int32_t handle, const std::string& request) {
     return reply;
 }
 
-bool read_whole_file(const std::string& path, std::string& out, std::string& reason) {
+bool read_whole_file(const std::string& path, std::string& out,
+                     std::string& reason,
+                     const char* description = "config file") {
     std::ifstream stream(path.c_str(), std::ios::binary);
     if (!stream) {
-        reason = "cannot open config file: " + path;
+        reason = std::string("cannot open ") + description + ": " + path;
         return false;
     }
     std::ostringstream buffer;
     buffer << stream.rdbuf();
     if (stream.bad()) {
-        reason = "cannot read config file: " + path;
+        reason = std::string("cannot read ") + description + ": " + path;
         return false;
     }
     out = buffer.str();
     return true;
+}
+
+// JSON string escaping only. The CLI never parses CSV or runs physics.
+std::string json_string(const std::string& value) {
+    return EuvJson(nlohmann::json(value)).dump();
 }
 
 int report_kernel_error(const ExecReply& reply) {
@@ -256,6 +268,43 @@ int main(int argc, char** argv) {
             return kExitUsage;
         }
         return run_config_command("process_window", argv[3], std::string());
+    }
+
+    if (command == "calibration-status") {
+        std::string request("{\"cmd\":\"calibration_status\"}");
+        if (argc == 4 && std::string(argv[2]) == "--measurements" &&
+            argv[3][0] != '\0') {
+            std::string measurements;
+            std::string reason;
+            if (!read_whole_file(argv[3], measurements, reason,
+                                 "measurements file")) {
+                std::fprintf(stderr, "euvcli: %s\n", reason.c_str());
+                return kExitInput;
+            }
+            request = std::string("{\"cmd\":\"calibration_status\","
+                                  "\"measurements\":") +
+                      json_string(measurements) + "}";
+        } else if (argc != 2) {
+            std::fprintf(stderr,
+                         "euvcli: usage: euvcli calibration-status "
+                         "[--measurements <path>]\n");
+            print_usage(stderr);
+            return kExitUsage;
+        }
+
+        const int32_t handle = euv_create();
+        if (handle < 0) {
+            std::fprintf(stderr, "euvcli: cannot create kernel session\n");
+            return kExitKernel;
+        }
+        const ExecReply reply = exec_command(handle, request);
+        euv_destroy(handle);
+        if (reply.status != EUV_OK) {
+            return report_kernel_error(reply);
+        }
+        std::fwrite(reply.json.data(), 1, reply.json.size(), stdout);
+        std::fputc('\n', stdout);
+        return kExitOk;
     }
 
     std::fprintf(stderr, "euvcli: unknown command: %s\n", command.c_str());

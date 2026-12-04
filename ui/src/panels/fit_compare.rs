@@ -15,6 +15,8 @@ const GRID_COLOR: egui::Color32 = egui::Color32::from_gray(70);
 const AXIS_COLOR: egui::Color32 = egui::Color32::from_gray(160);
 const TEXT_COLOR: egui::Color32 = egui::Color32::from_gray(190);
 const NOTICE_COLOR: egui::Color32 = egui::Color32::from_rgb(235, 225, 90);
+/// PR4-07: 无数据分支用高对比红字，避免被误读为普通空状态提示。
+const NO_DATA_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 96, 96);
 const GROUP_COLORS: [egui::Color32; 8] = [
     egui::Color32::from_rgb(90, 190, 255),
     egui::Color32::from_rgb(120, 225, 150),
@@ -60,6 +62,11 @@ pub struct FitCompareData {
     pub field_dy: f64,
     pub focus_groups: Vec<FitCompareGroup>,
     pub notes: Vec<String>,
+}
+
+/// PR4-07: 无标定数据时的统一提示文案（可测试，不含任何绝对 CD 数值）。
+pub fn no_data_notice() -> &'static str {
+    "无标定数据；仅显示趋势；不输出绝对 CD 预测。请粘贴量测 CSV 后提交对比。"
 }
 
 fn finite_f64(value: Option<&Value>) -> Option<f64> {
@@ -296,7 +303,13 @@ impl FitCompareView {
         let data = match data {
             Some(value) => value,
             None => {
-                ui.label("尚无 fit_compare 数据，请粘贴量测 CSV 后点击「提交对比」。");
+                // 只给趋势并显著提示；此处直接返回，不渲染任何 CD 数值/坐标轴。
+                ui.label(
+                    egui::RichText::new(no_data_notice())
+                        .color(NO_DATA_COLOR)
+                        .size(15.0)
+                        .strong(),
+                );
                 return;
             }
         };
@@ -552,6 +565,17 @@ mod tests {
 
         let failed = sample_json().replace("\"ok\":true", "\"ok\":false");
         assert!(parse_fit_compare_json(&failed).is_err());
+    }
+
+    #[test]
+    fn no_data_notice_is_explicit_and_has_no_absolute_cd() {
+        let notice = no_data_notice();
+        assert!(notice.contains("无标定数据"));
+        assert!(notice.contains("仅显示趋势"));
+        assert!(notice.contains("不输出绝对 CD 预测"));
+        assert!(!notice.contains("cd_nm="));
+        assert!(!notice.contains("cd_nm"));
+        assert!(!notice.chars().any(|c| c.is_ascii_digit()));
     }
 
     /// 真实内核输出探针：设置 EUV_DLL_PATH 时才执行，未设置直接跳过。

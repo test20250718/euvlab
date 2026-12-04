@@ -23,7 +23,8 @@
          test_source / test_illumination / test_mask / test_pupil / test_imaging /
          test_field / test_dill / test_stochastics / test_peb / test_develop /
          test_metrology / test_metrics / test_process_window / test_mask_io /
-         test_measurement_csv / test_fit_compare / test_lm_fit / test_uncertainty / test_deviation_report)
+         test_measurement_csv / test_fit_compare / test_lm_fit / test_uncertainty /
+         test_deviation_report / test_no_data_mode)
       - rust-target\      : Rust build output when UI build is enabled
 
     Sandbox note: when a build-script/test binary cannot execute from the
@@ -184,7 +185,7 @@ try {
         'test_dill', 'test_stochastics', 'test_peb', 'test_develop', 'test_metrology',
         'test_metrics', 'test_process_window', 'test_mask_io', 'test_measurement_csv',
         'test_fit_compare', 'test_lm_fit', 'test_uncertainty',
-        'test_deviation_report', 'test_cli_fullchain'
+        'test_deviation_report', 'test_no_data_mode', 'test_cli_fullchain'
     )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"
