@@ -69,6 +69,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/device/DeviceGeometry.cpp
     core/src/device/DeviceLayout.cpp
     core/src/device/DeviceRayTrace.cpp
+    core/src/device/DeviceTimeline.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -141,6 +142,7 @@ set(EUVLAB_TESTS
     test_device_geometry
     test_device_layout
     test_device_ray_trace
+    test_device_timeline
     test_cli_fullchain
 )
 
