@@ -55,6 +55,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/physics/Metrics.cpp
     core/src/api/Commands/Sweep.cpp
     core/src/api/Commands/ProcessWindow.cpp
+    core/src/io/MaskIO.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -62,6 +63,7 @@ set(EUVLAB_INCLUDE_DIRS
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/api
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/math
     ${CMAKE_CURRENT_SOURCE_DIR}/core/src/physics
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/src/io
     ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty
 )
 
@@ -106,6 +108,7 @@ set(EUVLAB_TESTS
     test_metrology
     test_metrics
     test_process_window
+    test_mask_io
 )
 foreach(test_name IN LISTS EUVLAB_TESTS)
     add_executable(${test_name} core/tests/${test_name}.cpp)

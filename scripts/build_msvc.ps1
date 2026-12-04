@@ -22,7 +22,7 @@
          test_cli / test_math_grid / test_fft / test_constants /
          test_source / test_illumination / test_mask / test_pupil / test_imaging /
          test_field / test_dill / test_stochastics / test_peb / test_develop /
-         test_metrology / test_metrics / test_process_window)
+         test_metrology / test_metrics / test_process_window / test_mask_io)
       - rust-target\      : Rust build output when UI build is enabled
 
     Sandbox note: when a build-script/test binary cannot execute from the
@@ -126,6 +126,7 @@ try {
         "/I`"$repo\core\src\api`"",
         "/I`"$repo\core\src\math`"",
         "/I`"$repo\core\src\physics`"",
+        "/I`"$repo\core\src\io`"",
         "/I`"$repo\3rdparty`""
     )
 
@@ -150,7 +151,8 @@ try {
         'core\src\physics\Metrology.cpp',
         'core\src\physics\Metrics.cpp',
         'core\src\api\Commands\Sweep.cpp',
-        'core\src\api\Commands\ProcessWindow.cpp'
+        'core\src\api\Commands\ProcessWindow.cpp',
+        'core\src\io\MaskIO.cpp'
     )
     $coreObjects = @()
     foreach ($source in $coreSources) {
@@ -174,7 +176,7 @@ try {
         'test_math_grid', 'test_fft', 'test_constants', 'test_source',
         'test_illumination', 'test_mask', 'test_pupil', 'test_imaging',         'test_field',
         'test_dill', 'test_stochastics', 'test_peb', 'test_develop', 'test_metrology',
-        'test_metrics', 'test_process_window'
+        'test_metrics', 'test_process_window', 'test_mask_io'
     )
     foreach ($name in $testNames) {
         $exe = Join-Path $build "$name.exe"
