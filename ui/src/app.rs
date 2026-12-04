@@ -20,6 +20,8 @@ pub enum JobKind {
     FitCompare,
     /// PR5-06: scenario 回放作业；没有场快照，走既有 Completed/Failed/Cancelled。
     Scenario,
+    /// PR6-08: 设备 XZ 前视图作业；没有场快照，走既有 Completed/Failed/Cancelled。
+    DeviceView,
 }
 
 /// 一次作业请求：调用方给出 id，结果事件按 id 回传。

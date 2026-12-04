@@ -16,8 +16,8 @@ use crate::export::{
 };
 use crate::ffi::{EuvKernel, FieldSnapshot};
 use crate::panels::{
-    parse_metrics_json, parse_scenario_json, parse_sweep_result_json, scenario_matches,
-    BossungData, MetricsData, ParamsPanel, Scenario, TimelineView,
+    parse_device_view_json, parse_metrics_json, parse_scenario_json, parse_sweep_result_json,
+    scenario_matches, BossungData, MetricsData, ParamsPanel, Scenario, TimelineView,
 };
 use crate::render::{cd_from_profile, rgba_from_field};
 use serde_json::Value;
@@ -663,4 +663,111 @@ fn timeline_replay_matches_cli_fixture() {
         "点击事件 0 后 current_time 应等于该事件 time"
     );
     assert_eq!(view.selected_event, Some(0));
+}
+
+/// PR6-08：真实 CLI 归档与内核 `device_view` 结果的关键字段一致。
+/// 未设置 EUV_DLL_PATH 时打印跳过并返回；不要求 notes 逐字节一致。
+#[test]
+fn device_view_matches_cli_fixture() {
+    let raw = match std::env::var_os("EUV_DLL_PATH") {
+        Some(value) if !value.is_empty() => value,
+        _ => {
+            eprintln!("EUV_DLL_PATH 未设置，跳过 PR6-08 设备前视图 fixture 验收");
+            return;
+        }
+    };
+    const DEFAULT_FIXTURE: &str = include_str!("../../data/examples/cli_outputs/device_view_default.json");
+    const SOURCE_DROP_FIXTURE: &str =
+        include_str!("../../data/examples/cli_outputs/device_view_source_drop.json");
+    let kernel = match EuvKernel::load(&PathBuf::from(raw)) {
+        Ok(kernel) => kernel,
+        Err(e) => panic!("PR6-08 验收失败：加载内核 DLL 失败：{}", e),
+    };
+    let session = match kernel.session() {
+        Ok(session) => session,
+        Err(e) => panic!("PR6-08 验收失败：创建会话失败：{}", e),
+    };
+    let live_json = match session.exec(
+        r#"{"cmd":"device_view","config":{},"time_tu":0.0,"ray_count":21,"seed":1,"fault":"none"}"#,
+    ) {
+        Ok(json) => json,
+        Err(e) => panic!("PR6-08 验收失败：执行 device_view 失败：{}", e),
+    };
+    let archived: Value = serde_json::from_str(DEFAULT_FIXTURE)
+        .unwrap_or_else(|e| panic!("PR6-08 验收失败：CLI 归档不是合法 JSON：{}", e));
+    let live: Value = serde_json::from_str(&live_json)
+        .unwrap_or_else(|e| panic!("PR6-08 验收失败：内核结果不是合法 JSON：{}", e));
+    let archived_result = &archived["result"];
+    let live_result = &live["result"];
+
+    let ids = |value: &Value| -> Vec<String> {
+        value["components"]
+            .as_array()
+            .expect("components 必须是数组")
+            .iter()
+            .map(|component| component["id"].as_str().unwrap_or("").to_string())
+            .collect()
+    };
+    assert_eq!(live["ok"], archived["ok"], "PR6-08 验收失败：ok 不一致");
+    assert_eq!(ids(live_result), ids(archived_result), "PR6-08 验收失败：组件集合不一致");
+    assert_eq!(live_result["components"].as_array().unwrap().len(), 10);
+    assert_eq!(
+        live_result["rays"].as_array().unwrap().len(),
+        archived_result["rays"].as_array().unwrap().len(),
+        "PR6-08 验收失败：光线数量不一致"
+    );
+    assert_eq!(live_result["metrics"], archived_result["metrics"], "PR6-08 验收失败：metrics 不一致");
+    for key in [
+        "droplet_z_du",
+        "laser_phase",
+        "laser_pulse_on",
+        "stage_offset_x_du",
+        "intensity_factor",
+        "fault",
+    ] {
+        assert_eq!(
+            live_result["animation"][key], archived_result["animation"][key],
+            "PR6-08 验收失败：animation.{} 不一致",
+            key
+        );
+    }
+
+    let data = parse_device_view_json(&live_json)
+        .unwrap_or_else(|e| panic!("PR6-08 验收失败：UI 解析内核结果失败：{}", e));
+    assert_eq!(data.components.len(), 10);
+    assert_eq!(data.rays.len(), 21);
+    assert_eq!(data.metrics.ray_count, 21);
+
+    // 故障效果：source_power_drop 的 animation.fault / 强度因子 / 命中总强度均下降，
+    // 且与同请求（time=1.25, seed=1）的 CLI 归档一致。
+    let drop_json = match session.exec(
+        r#"{"cmd":"device_view","config":{},"time_tu":1.25,"ray_count":21,"seed":1,"fault":"source_power_drop"}"#,
+    ) {
+        Ok(json) => json,
+        Err(e) => panic!("PR6-08 验收失败：执行 source_power_drop 失败：{}", e),
+    };
+    let drop_archived: Value = serde_json::from_str(SOURCE_DROP_FIXTURE)
+        .unwrap_or_else(|e| panic!("PR6-08 验收失败：故障 CLI 归档不是合法 JSON：{}", e));
+    let drop_live: Value = serde_json::from_str(&drop_json)
+        .unwrap_or_else(|e| panic!("PR6-08 验收失败：故障内核结果不是合法 JSON：{}", e));
+    assert_eq!(
+        drop_live["result"]["animation"],
+        drop_archived["result"]["animation"],
+        "PR6-08 验收失败：source_power_drop 动画字段与归档不一致"
+    );
+    assert_eq!(
+        drop_live["result"]["metrics"],
+        drop_archived["result"]["metrics"],
+        "PR6-08 验收失败：source_power_drop 指标与归档不一致"
+    );
+    let drop = parse_device_view_json(&drop_json)
+        .unwrap_or_else(|e| panic!("PR6-08 验收失败：UI 解析故障结果失败：{}", e));
+    assert_eq!(drop.animation.fault, "source_power_drop");
+    assert!(drop.animation.intensity_factor < data.animation.intensity_factor);
+    let total = |hits: &[crate::panels::DeviceHit]| -> f64 {
+        hits.iter().map(|hit| hit.intensity).sum()
+    };
+    assert!(total(&drop.hits) < total(&data.hits), "故障后命中总强度应下降");
+
+    eprintln!("PR6-08 fixture 验收：10 组件 / 21 光线 / metrics 与 animation 关键字段一致；故障强度下降");
 }

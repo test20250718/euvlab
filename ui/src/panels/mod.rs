@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod bossung;
+pub mod device_view;
 pub mod fit_compare;
 pub mod metrics;
 pub mod params;
@@ -12,6 +13,13 @@ pub mod timeline;
 #[allow(unused_imports)]
 pub use bossung::{
     parse_result_json, BossungData, BossungView, DOSE_GRID_MJ,
+};
+#[allow(unused_imports)]
+pub use device_view::{
+    device_view_request_json, fault_index, parse_device_view_json, DeviceAnimation,
+    DeviceComponent, DeviceHit, DeviceMetrics, DeviceRay, DeviceViewAction, DeviceViewControls,
+    DeviceViewData, DeviceViewPanel, Pick, Playback, XzPoint, DEVICE_VIEW_NOTICE,
+    FAULT_OPTIONS,
 };
 #[allow(unused_imports)]
 pub use fit_compare::{

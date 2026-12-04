@@ -20,10 +20,11 @@ mod acceptance;
 use app::{JobKind, JobRequest, TaskQueue, WorkerEvent};
 use eframe::egui;
 use panels::{
-    parse_fit_compare_json, parse_metrics_json, parse_result_json, parse_scenario_json,
-    parse_sweep_result_json, scenario_matches, BossungData, BossungView, FitCompareData,
-    FitCompareView, MetricsData, MetricsView, ParamsPanel, ScenarioPanel, SweepResult,
-    SweepSpec, TimelineView,
+    device_view_request_json, parse_device_view_json, parse_fit_compare_json, parse_metrics_json,
+    parse_result_json, parse_scenario_json, parse_sweep_result_json, scenario_matches,
+    BossungData, BossungView, DeviceViewAction, DeviceViewControls, DeviceViewPanel, FitCompareData,
+    FitCompareView, MetricsData, MetricsView, ParamsPanel, ScenarioPanel, SweepResult, SweepSpec,
+    TimelineView,
 };
 use ffi::EuvKernel;
 use render::{HeatmapView, ProfileView};
@@ -132,6 +133,8 @@ fn main() -> eframe::Result<()> {
                 fit_jobs: HashSet::new(),
                 timeline: TimelineView::default(),
                 scenario_jobs: HashSet::new(),
+                device_view: DeviceViewPanel::default(),
+                device_view_jobs: HashSet::new(),
             }))
         }),
     )
@@ -174,6 +177,9 @@ struct EuvLabApp {
     // PR5-06：时间轴回放面板与它提交的 scenario 作业 id。
     timeline: TimelineView,
     scenario_jobs: HashSet<u64>,
+    // PR6-08：设备 XZ 前视图面板与它提交的 device_view 作业 id。
+    device_view: DeviceViewPanel,
+    device_view_jobs: HashSet<u64>,
 }
 
 impl eframe::App for EuvLabApp {
@@ -299,6 +305,35 @@ impl eframe::App for EuvLabApp {
                 WorkerEvent::Cancelled(id) if self.scenario_jobs.remove(&id) => {
                     self.timeline.load_error =
                         Some("scenario 回放已取消。".to_string());
+                }
+                // PR6-08：device_view 终态只更新设备前视图；无场快照，播放中完成后再提交一帧。
+                WorkerEvent::Completed { id, json } if self.device_view_jobs.remove(&id) => {
+                    match parse_device_view_json(&json) {
+                        Ok(data) => self.device_view.set_data(data),
+                        Err(e) => self.device_view.set_error(format!("设备视图结果解析失败：{}", e)),
+                    }
+                    // 先让完成帧落地，再按固定步长提交下一帧；暂停时不进入 take_next。
+                    if let Some(next) = self.device_view.take_next_playback() {
+                        match submit_device_view_job(
+                            &mut self.task_queue,
+                            &mut self.next_job_id,
+                            &mut self.submit_error,
+                            &mut self.device_view_jobs,
+                            &next,
+                        ) {
+                            Ok(()) => self.device_view.note_submitted(),
+                            Err(e) => self.device_view.set_error(format!("播放提交失败：{}", e)),
+                        }
+                    }
+                }
+                WorkerEvent::Failed { id, error } if self.device_view_jobs.remove(&id) => {
+                    self.device_view.pause();
+                    self.device_view.set_error(format!("device_view 作业失败：{}", error));
+                }
+                WorkerEvent::Cancelled(id) if self.device_view_jobs.remove(&id) => {
+                    self.device_view.pause();
+                    self.device_view
+                        .set_error("device_view 已取消，设备视图数据已清空。".to_string());
                 }
                 _ => {}
             }
@@ -735,6 +770,37 @@ impl eframe::App for EuvLabApp {
 
             ui.separator();
             {
+                // PR6-08：面板只返回按钮动作，提交在闭包外完成，避开面板与队列的双重借用。
+                let action = {
+                    let panel = &mut self.device_view;
+                    let mut action = DeviceViewAction::None;
+                    ui.collapsing("设备前视图（PR6-08）", |ui| {
+                        action = panel.ui(ui);
+                    });
+                    action
+                };
+                if action != DeviceViewAction::None {
+                    let controls = self.device_view.controls.clone();
+                    match submit_device_view_job(
+                        &mut self.task_queue,
+                        &mut self.next_job_id,
+                        &mut self.submit_error,
+                        &mut self.device_view_jobs,
+                        &controls,
+                    ) {
+                        Ok(()) => {
+                            self.device_view.note_submitted();
+                            self.device_view.clear_error();
+                        }
+                        Err(e) => self
+                            .device_view
+                            .set_error(format!("提交 device_view 失败：{}", e)),
+                    }
+                }
+            }
+
+            ui.separator();
+            {
                 // 先各自借出不相交的字段，再进闭包绘制，避免与 queue 的可变借用冲突。
                 let metrics = self.metrics.as_ref();
                 let params = &self.params;
@@ -859,6 +925,42 @@ fn submit_scenario_job(
         Err(error) => {
             *submit_error = Some(error.clone());
             format!("提交失败：{}", error)
+        }
+    }
+}
+
+/// PR6-08：提交一次完整 device_view 请求；每次都新建作业，不复用已施加时序的内核状态。
+fn submit_device_view_job(
+    task_queue: &mut Option<TaskQueue>,
+    next_job_id: &mut u64,
+    submit_error: &mut Option<String>,
+    jobs: &mut HashSet<u64>,
+    controls: &DeviceViewControls,
+) -> Result<(), String> {
+    let json = device_view_request_json(controls, None)?;
+    let queue = match task_queue {
+        Some(queue) => queue,
+        None => {
+            let error = "内核 DLL 加载失败，无法提交 device_view。".to_string();
+            *submit_error = Some(error.clone());
+            return Err(error);
+        }
+    };
+    let id = *next_job_id;
+    *next_job_id = next_job_id.wrapping_add(1);
+    match queue.submit(JobRequest {
+        id,
+        kind: JobKind::DeviceView,
+        json,
+    }) {
+        Ok(()) => {
+            *submit_error = None;
+            jobs.insert(id);
+            Ok(())
+        }
+        Err(error) => {
+            *submit_error = Some(error.clone());
+            Err(error)
         }
     }
 }
