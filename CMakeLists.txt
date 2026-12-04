@@ -56,6 +56,7 @@ set(EUVLAB_CORE_SOURCES
     core/src/api/Commands/Sweep.cpp
     core/src/api/Commands/ProcessWindow.cpp
     core/src/io/MaskIO.cpp
+    core/src/io/MeasurementCsv.cpp
 )
 
 set(EUVLAB_INCLUDE_DIRS
@@ -109,6 +110,7 @@ set(EUVLAB_TESTS
     test_metrics
     test_process_window
     test_mask_io
+    test_measurement_csv
     test_cli_fullchain
 )
 
