@@ -399,6 +399,13 @@ impl eframe::App for EuvLabApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            // 面板较多，整体放入可滚动区域，避免下方内容超出窗口后看不到。
+            // 按住 Ctrl 时停用页面滚动，让设备视图画布可用 Ctrl+滚轮缩放。
+            let page_scroll_enabled = !ui.input(|input| input.modifiers.ctrl);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .enable_scrolling(page_scroll_enabled)
+                .show(ui, |ui| {
             ui.heading("EUV Lab — 后台任务队列 (PR3-03)");
             ui.separator();
 
@@ -838,6 +845,7 @@ impl eframe::App for EuvLabApp {
 
             ui.separator();
             ui.label("长任务在 worker 线程执行；取消是队列级/协作式，不强制中断 C 调用。");
+                });
         });
     }
 }

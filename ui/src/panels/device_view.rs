@@ -561,6 +561,15 @@ pub fn clamp_scale(scale: f32) -> f32 {
     scale.clamp(SCALE_MIN, SCALE_MAX)
 }
 
+/// 页面滚轮用于滚动主界面；画布缩放只在按住 Ctrl 时生效，避免两者抢同一个滚轮事件。
+pub fn zoom_scroll_delta(ctrl_held: bool, raw_scroll_y: f32) -> f32 {
+    if ctrl_held {
+        raw_scroll_y
+    } else {
+        0.0
+    }
+}
+
 /// 世界坐标到屏幕坐标：`screen_y = center_y - z * scale`，`z` 越大越靠上。
 pub fn world_to_screen(point: XzPoint, origin: egui::Vec2, scale: f32) -> egui::Pos2 {
     let scale = clamp_scale(scale);
@@ -752,6 +761,7 @@ impl DeviceViewPanel {
         ui: &mut egui::Ui,
     ) -> DeviceViewAction {
         ui.label(DEVICE_VIEW_NOTICE);
+        ui.label("画布：拖拽平移；Ctrl+滚轮缩放（普通滚轮滚动页面）");
         ui.horizontal(|ui| {
             ui.label("光线数");
             ui.add(egui::Slider::new(&mut self.controls.ray_count, 5..=201));
@@ -818,7 +828,9 @@ impl DeviceViewPanel {
                 rect.center().y,
             ));
 
-        let scroll = ui.ctx().input(|input| input.raw_scroll_delta.y);
+        let ctrl_held = ui.ctx().input(|input| input.modifiers.ctrl);
+        let raw_scroll = ui.ctx().input(|input| input.raw_scroll_delta.y);
+        let scroll = zoom_scroll_delta(ctrl_held, raw_scroll);
         if response.hovered() && scroll.abs() > 0.0 {
             let old_zoom = clamp_scale(self.zoom);
             let new_zoom = clamp_scale(self.zoom * (-scroll * 0.0015).exp());
@@ -1017,6 +1029,14 @@ mod tests {
         assert_eq!(data.fault, "source_power_drop");
         assert_eq!(data.animation.fault, "source_power_drop");
         assert!(!data.animation.laser_pulse_on);
+    }
+
+    #[test]
+    fn ctrl_gates_canvas_zoom_scroll() {
+        // 普通滚轮交给主界面滚动区域，只有按住 Ctrl 才用于画布缩放。
+        assert_eq!(zoom_scroll_delta(false, 12.5), 0.0);
+        assert_eq!(zoom_scroll_delta(true, -3.0), -3.0);
+        assert_eq!(zoom_scroll_delta(true, 0.0), 0.0);
     }
 
     #[test]

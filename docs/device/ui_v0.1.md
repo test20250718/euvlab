@@ -13,7 +13,8 @@
 
 - 控件：`ray_count`（5–201）、`time_tu`（≥0）、`seed`（u32）、五个 `fault` 下拉；光线/标签/网格显示开关；“运行一次”“播放/暂停”“清除选中”。
 - 绘制：组件按 `kind` 区分颜色与线宽（光源点、锡滴流、激光、镜面、掩模、晶圆、平台）；光线按 `terminated_reason` 分色（`wafer_hit` 绿、`missed` 灰蓝、`mask_absorbed` 红），透明度按 `intensity`；命中点画黄色圆点。
-- 坐标系：内核 `x∈[-280,250]`、`z∈[-80,80]`，屏幕 y 向下，变换为 `screen_x = origin.x + x*scale`、`screen_y = origin.y - z*scale`；因此 `z` 越大越靠上，不会上下颠倒。缩放 clamp 到 `[0.25, 8.0]`，滚轮以指针为锚点缩放，拖动平移画布。
+- 坐标系：内核 `x∈[-280,250]`、`z∈[-80,80]`，屏幕 y 向下，变换为 `screen_x = origin.x + x*scale`、`screen_y = origin.y - z*scale`；因此 `z` 越大越靠上，不会上下颠倒。缩放 clamp 到 `[0.25, 8.0]`，拖动平移画布。
+- 主界面整体包在 `ScrollArea::vertical()` 中，普通滚轮用于滚动页面，解决面板过多时下方内容看不到的问题。画布缩放改为 **按住 Ctrl + 滚轮** 以指针为锚点缩放；按住 Ctrl 时页面滚动被停用，避免两个手势抢同一个滚轮事件。面板内固定提示该操作方式。
 - 交互：点击命中点或光线顶点，屏幕距离阈值 6 px 内取最近点，显示 `ray_id / component / x / z / intensity`；未收到结果时显示提示，不画空图冒充成功。
 - 网格标注 du 刻度（x 每 50 du、z 每 20 du），面板常驻显示固定教学级声明。
 
@@ -25,7 +26,7 @@
 
 ## 4. 验证
 
-- 面板单测 10 项：真实 CLI 归档解析、错误路径、z 轴方向、缩放 clamp、命中点选择、播放/暂停状态机、故障枚举到请求 JSON 的映射；架构师补 3 项对抗样例（诚实性字段与相对量越界、请求构造非法 fault/config/NaN、播放时间上下界 clamp）。
+- 面板单测 11 项：真实 CLI 归档解析、错误路径、z 轴方向、缩放 clamp、命中点选择、播放/暂停状态机、故障枚举到请求 JSON 的映射、Ctrl 滚轮门控；架构师补 3 项对抗样例（诚实性字段与相对量越界、请求构造非法 fault/config/NaN、播放时间上下界 clamp）。
 - 无 DLL 的 `cargo test` 需用 `-- --skip acceptance_pr3_full_loop` 排除该固有前置失败用例；该用例按 PR3 契约"不允许静默跳过"，必须在设置 `EUV_DLL_PATH` 的带 DLL 轮次执行。
 - 验收测试 `ui/src/acceptance.rs::device_view_matches_cli_fixture`：未设置 `EUV_DLL_PATH` 时打印跳过；设置后用真实 DLL 调用 `device_view`，与 `device_view_default.json` / `device_view_source_drop.json` 比对组件、光线、metrics、animation 关键字段和故障强度效果，不要求 notes 逐字节相同。
 - 双轨 C++ 构建/测试与 Rust 有/无 DLL 两轮 `cargo test` 均通过；本卡未提交 git，由架构师统一复验与提交。
