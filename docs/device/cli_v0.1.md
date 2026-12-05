@@ -31,14 +31,14 @@ euvcli device-view [--config <path>] [--time <tu>] [--rays <n>] [--seed <uint32>
 
 ## 3. 真实归档与生成命令
 
-归档目录：`data/examples/cli_outputs/`。两份文件均由构建出的 `euvcli.exe` 真实执行、stdout 重定向生成，并已用 `python -c "import json; json.load(open(..., encoding='utf-8'))"` 验证可解析。
+归档目录：`data/examples/cli_outputs/`。两份文件均由构建出的 `euvcli.exe` 真实执行、stdout 重定向生成（沙箱下须把 `euvcli.exe` 与 `euv.dll` 拷到系统临时目录运行，输出重定向回本路径），为单行 JSON、UTF-8 无 BOM，并已用 `python -c "import json; json.load(open(..., encoding='utf-8'))"` 验证可解析。两份归档均为 **v2 拱形布局**（PR7-02/03）的真实输出：光源 `(-176,0)` 朝 −x 发射、IF waypoint `(-70,0)`、`components[].points` 按 `docs/device/layout_v2.md` 锚点重排；旧 v1 链式坐标已不再出现在归档中。
 
 | 文件 | 真实命令 |
 |---|---|
 | `device_view_default.json` | `euvcli device-view` |
 | `device_view_source_drop.json` | `euvcli device-view --fault source_power_drop --seed 1 --time 1.25` |
 
-关键字段：`result.metrics.ray_count` 默认为 `21`；两份归档的 `result.plane` 为 `XZ`、`result.units` 为 `du`、`result.fidelity_level` 为 `teaching_v0.1`、`result.teaching_scale`/`result.non_engineering_grade` 均为 `true`。
+关键字段：`result.metrics.ray_count` 默认为 `21`；默认归档的三类真实分布为 `wafer_hit=18 / mask_absorbed=1 / missed=2`（以内核返回为准，见 `docs/device/ray_trace_v2.md` §5）；两份归档的 `result.plane` 为 `XZ`、`result.units` 为 `du`、`result.fidelity_level` 为 `teaching_v0.1`、`result.teaching_scale`/`result.non_engineering_grade` 均为 `true`。同请求逐字节可复现，换 seed 输出不同。
 
 ### 比较口径
 

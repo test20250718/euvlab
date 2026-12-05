@@ -12,8 +12,8 @@
 ## 2. 控件与画布
 
 - 控件：`ray_count`（5–201）、`time_tu`（≥0）、`seed`（u32）、五个 `fault` 下拉；光线/标签/网格显示开关；“运行一次”“播放/暂停”“清除选中”。
-- 绘制：组件按 `kind` 区分颜色与线宽（光源点、锡滴流、激光、镜面、掩模、晶圆、平台）；光线按 `terminated_reason` 分色（`wafer_hit` 绿、`missed` 灰蓝、`mask_absorbed` 红），透明度按 `intensity`；命中点画黄色圆点。
-- 坐标系：内核 `x∈[-280,250]`、`z∈[-80,80]`，屏幕 y 向下，变换为 `screen_x = origin.x + x*scale`、`screen_y = origin.y - z*scale`；因此 `z` 越大越靠上，不会上下颠倒。缩放 clamp 到 `[0.25, 8.0]`，拖动平移画布。
+- 绘制：组件按 `kind` 区分颜色与线宽（光源点、锡滴流、激光、镜面、掩模、晶圆、平台），按 **v2 拱形布局**锚点绘制（15 点椭圆收集镜、水平掩模/晶圆、闭合平台；见 `docs/device/layout_v2.md`），IF `(-70,0)` 以菱形标注但不计入 10 个组件、不参与拾取；光线按 `terminated_reason` 分色（`wafer_hit` 绿、`missed` 灰蓝、`mask_absorbed` 红），透明度按 `intensity`；命中点画黄色圆点。光源朝 −x 发射，路径为 `source→collector→IF waypoint→illumination→mask→M1→M2→wafer`。
+- 坐标系：内核组件锚点 `x∈[-280,250]`、`z∈[-80,80]`，屏幕 y 向下，变换为 `screen_x = origin.x + x*scale`、`screen_y = origin.y - z*scale`；因此 `z` 越大越靠上，不会上下颠倒。`missed` 光线的有限外推点可越出该窗口（顶点范围 `x[-280,400]/z[-160,160]`，保持有限）；缩放 clamp 到 `[0.25, 8.0]`，拖动平移画布。
 - 主界面整体包在 `ScrollArea::vertical()` 中，普通滚轮用于滚动页面，解决面板过多时下方内容看不到的问题。画布缩放改为 **按住 Ctrl + 滚轮** 以指针为锚点缩放；按住 Ctrl 时页面滚动被停用，避免两个手势抢同一个滚轮事件。面板内固定提示该操作方式。
 - 交互：点击命中点或光线顶点，屏幕距离阈值 6 px 内取最近点，显示 `ray_id / component / x / z / intensity`；未收到结果时显示提示，不画空图冒充成功。
 - 网格标注 du 刻度（x 每 50 du、z 每 20 du），面板常驻显示固定教学级声明。
