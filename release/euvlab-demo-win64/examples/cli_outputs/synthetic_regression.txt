@@ -1,0 +1,5 @@
+  cost at truth=4.119760e-01 initial=5.202878e+03
+synthetic fit status=ok iterations=29 cost=5.979872e-02
+  truth      = 30.000000 0.500000 5.000000 0.700000
+  recovered  = 29.530436 0.474545 5.228579 0.711397
+test_synthetic_regression: all checks passed (teaching-scale L0 / non-engineering-grade)

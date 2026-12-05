@@ -1,0 +1,15 @@
+{
+  "source": {
+    "sigma": 0.7,
+    "dose": 30.0
+  },
+  "optics": {
+    "na": 0.33,
+    "defocus": 0.0
+  },
+  "resist": {
+    "peb": {
+      "diffusion_nm": 5.0
+    }
+  }
+}

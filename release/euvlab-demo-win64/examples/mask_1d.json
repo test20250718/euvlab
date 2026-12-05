@@ -1,0 +1,20 @@
+{
+  "name": "mask_1d_line_space_teaching_l0",
+  "fidelity_level": "teaching_v0.1",
+  "note": "教学级 L0 1D 线/间距示例；纯文本说明，不是二进制 GDSII。",
+  "pitch_nm": 100.0,
+  "cd_nm": 50.0,
+  "periods": 3,
+  "gdsii_dbu_um": 0.001,
+  "rectangles": [
+    {"layer": 7, "x_min_um": 0.0, "x_max_um": 0.05, "y_min_um": 0.0, "y_max_um": 1.0},
+    {"layer": 7, "x_min_um": 0.1, "x_max_um": 0.15, "y_min_um": 0.0, "y_max_um": 1.0},
+    {"layer": 7, "x_min_um": 0.2, "x_max_um": 0.25, "y_min_um": 0.0, "y_max_um": 1.0}
+  ],
+  "rasterize_1d": {
+    "x_min_um": 0.0,
+    "x_max_um": 0.3,
+    "width": 128,
+    "expected_absorbing_fraction": 0.5
+  }
+}

@@ -1,0 +1,88 @@
+{
+  "id": "02_dose_sweep",
+  "title": "场景二：剂量扫描",
+  "goal": "新用户不改代码完成一次剂量扫描，并复现 CLI 样例中的七个 CD 值。",
+  "fidelity_level": "teaching_v0.1",
+  "steps": [
+    "应用参数：把本场景的完整 config 写入参数面板。",
+    "运行 sweep：点击「一键运行」，使用 24 到 36 mJ/cm² 的七个剂量点提交扫描。",
+    "查看扫描结果：核对返回的 cd_nm 数组与 steps。",
+    "导出：保留当前配置与扫描结果，供后续对照。"
+  ],
+  "config": {
+    "mode": "teaching",
+    "source": {
+      "shape": "circle",
+      "sigma": 0.3,
+      "dose": 30.0,
+      "wavelength": 13.5
+    },
+    "mask": {
+      "type": "1d_line_space",
+      "pitch": 100.0,
+      "cd": 50.0
+    },
+    "optics": {
+      "na": 0.33,
+      "defocus": 0.0
+    },
+    "resist": {
+      "dill": {
+        "a": 0.001,
+        "b": 0.05,
+        "c": 0.5,
+        "thickness_nm": 30.0
+      },
+      "peb": {
+        "diffusion_nm": 5.0,
+        "reaction_rate": 0.02,
+        "dt": 1.0
+      },
+      "develop": {
+        "threshold": 0.7,
+        "mack_n": 4.0,
+        "mack_m": 0.0,
+        "develop_time": 30.0
+      },
+      "shot_noise": {
+        "enabled": true,
+        "seed": 12345
+      }
+    },
+    "metrology": {
+      "target_cd_nm": 50.0,
+      "cd": {
+        "target_nm": 50.0
+      },
+      "nils": {
+        "threshold": 0.3
+      },
+      "ler": {
+        "seed": 12345,
+        "amplitude_nm": 1.0,
+        "edge_sample_nm": 2.0,
+        "correlation_length_nm": 20.0
+      }
+    }
+  },
+  "command": "sweep",
+  "sweep": {
+    "axis": "dose",
+    "from": 24,
+    "to": 36,
+    "steps": 7
+  },
+  "expected": {
+    "axis": "dose",
+    "steps": 7,
+    "cd_nm": [
+      48.04142149,
+      48.73325615,
+      49.28143844,
+      49.80348895,
+      50.3048023,
+      50.78926142,
+      51.25973468
+    ]
+  }
+}

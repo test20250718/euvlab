@@ -1,0 +1,30 @@
+{
+  "mode": "teaching",
+  "source": {
+    "shape": "circle",
+    "sigma": 0.3,
+    "dose": 30.0,
+    "wavelength": 13.5
+  },
+  "mask": {
+    "type": "1d_line_space",
+    "pitch": 100.0,
+    "cd": 50.0
+  },
+  "optics": {
+    "na": 0.33,
+    "defocus": 0.0
+  },
+  "resist": {
+    "dill_abc": [0.001, 0.2, 0.05],
+    "shot_noise": {
+      "enabled": true,
+      "seed": 1
+    }
+  },
+  "metrology": {
+    "cd": {
+      "target_nm": 50.0
+    }
+  }
+}
