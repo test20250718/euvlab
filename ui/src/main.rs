@@ -360,7 +360,10 @@ impl eframe::App for EuvLabApp {
 
         // PR7-05：首屏直接渲染工作台外壳。旧长列表保留在 show_legacy 分支里。
         if !self.show_legacy {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            // PR7-07：只有播放/作业在途需要轮询；静态时停重绘，150ms 淡入由右栏按需请求。
+            if self.workbench.needs_continuous_repaint() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
             let action = self.workbench.ui(ctx);
             if action.any() {
                 let controls = self.workbench.controls.clone();

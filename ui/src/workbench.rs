@@ -9,10 +9,11 @@
 use crate::panels::device_view::{
     fault_index, DeviceViewControls, DeviceViewData, Pick, Playback, DEFAULT_STEP_TU,
 };
-use crate::panels::workbench_canvas::{CanvasAction, CanvasState};
+use crate::panels::workbench_canvas::{format_device_view_error, CanvasAction, CanvasState};
 use crate::theme;
 use eframe::egui;
 use serde_json::json;
+use std::time::Instant;
 
 /// 顶栏/底栏按钮产生的动作；真正的 `euv_exec` 由 main.rs 提交。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -48,6 +49,219 @@ pub const DEFOCUS_RANGE: (f64, f64) = (-200.0, 200.0);
 pub const PEB_RANGE: (f64, f64) = (0.0, 30.0);
 pub const RAY_COUNT_RANGE: (usize, usize) = (5, 201);
 pub const TIMELINE_RANGE: (f64, f64) = (0.0, 10.0);
+
+/// PR7-07：指标数值切换的 150ms 颜色淡入；只插颜色，不滚动数字。
+pub const FADE_DURATION_MS: f64 = 150.0;
+pub const INTENSITY_TOOLTIP: &str = "教学相对值，非功率/反射率";
+pub const OLD_RESULT_LABEL: &str = "旧结果";
+pub const EMPTY_PICK_LINES: [&str; 2] = [
+    "点击光线顶点或命中点",
+    "读取 ray_id / 分量 / 坐标 / 强度",
+];
+pub const TECH_LINE: &str = "teaching_v0.1 · 2D XZ";
+
+/// 工作台上层状态；画布三态由同一份状态驱动（PR7-06 §6.9）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkbenchState {
+    Empty,
+    Computing,
+    Error,
+    Ready,
+}
+
+/// 故障胶囊颜色按设计稿 §8 编码；文案只用中文，不暴露枚举。
+pub fn fault_color(index: usize) -> egui::Color32 {
+    match index {
+        1 | 2 => theme::C_WARN,
+        3 => theme::C_VIZ_MASK,
+        4 => theme::C_DANGER,
+        _ => theme::C_TEXT_MUTED,
+    }
+}
+
+pub fn fault_chinese(wire: &str) -> &'static str {
+    fault_label(fault_index(wire))
+}
+
+/// 右栏 2×2 指标卡的可测格式化结果；全部由 `DeviceViewData` 派生。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricSnapshot {
+    pub hit_rate: String,
+    pub ray_fraction: String,
+    pub hit_bar: f64,
+    pub uniformity: String,
+    pub uniformity_range: String,
+    pub uniformity_bar: f64,
+    pub intensity_factor: String,
+    pub intensity_percent: String,
+    pub stage_offset: String,
+}
+
+impl MetricSnapshot {
+    fn empty() -> Self {
+        Self {
+            hit_rate: "--".to_string(),
+            ray_fraction: "-- / -- 条".to_string(),
+            hit_bar: 0.0,
+            uniformity: "--".to_string(),
+            uniformity_range: "0.00–1.00".to_string(),
+            uniformity_bar: 0.0,
+            intensity_factor: "--".to_string(),
+            intensity_percent: "--".to_string(),
+            stage_offset: "-- du".to_string(),
+        }
+    }
+
+    fn signature(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            self.hit_rate,
+            self.ray_fraction,
+            self.uniformity,
+            self.intensity_factor,
+            self.intensity_percent,
+            self.stage_offset,
+            self.hit_bar,
+            self.uniformity_bar
+        )
+    }
+}
+
+pub fn format_percent(value: f64) -> String {
+    format!("{:.1}%", value * 100.0)
+}
+
+pub fn format_intensity_percent(value: f64) -> String {
+    format!("{:.0}%", value * 100.0)
+}
+
+/// 带符号的教学长度；规避 -0.00 的误导显示。
+pub fn format_signed_du(value: f64) -> String {
+    let normalized = if value.abs() < 0.005 { 0.0 } else { value };
+    format!("{:+.2} du", normalized)
+}
+
+pub fn metric_snapshot(data: &DeviceViewData) -> MetricSnapshot {
+    let metrics = &data.metrics;
+    let animation = &data.animation;
+    MetricSnapshot {
+        hit_rate: format_percent(metrics.throughput),
+        ray_fraction: format!("{} / {} 条", metrics.hit_count, metrics.ray_count),
+        hit_bar: metrics.throughput.clamp(0.0, 1.0),
+        uniformity: format!("{:.3}", metrics.uniformity),
+        uniformity_range: "0.00–1.00".to_string(),
+        uniformity_bar: metrics.uniformity.clamp(0.0, 1.0),
+        intensity_factor: format!("{:.2}", animation.intensity_factor),
+        intensity_percent: format_intensity_percent(animation.intensity_factor),
+        stage_offset: format_signed_du(animation.stage_offset_x_du),
+    }
+}
+
+/// 光线去向三类数量按 `rays[].terminated_reason` 统计，与画布同源。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RayTotals {
+    pub wafer_hit: usize,
+    pub mask_absorbed: usize,
+    pub missed: usize,
+    pub total: usize,
+}
+
+pub fn ray_totals(data: &DeviceViewData) -> RayTotals {
+    let mut totals = RayTotals {
+        total: data.rays.len(),
+        ..RayTotals::default()
+    };
+    for ray in &data.rays {
+        match ray.terminated_reason.as_str() {
+            "wafer_hit" => totals.wafer_hit += 1,
+            "mask_absorbed" => totals.mask_absorbed += 1,
+            "missed" => totals.missed += 1,
+            _ => {}
+        }
+    }
+    totals
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimationSnapshot {
+    pub droplet_z: String,
+    pub laser_phase: String,
+    pub laser_pulse: &'static str,
+    pub fault: &'static str,
+    pub fault_index: usize,
+    pub intensity_factor: f64,
+}
+
+pub fn animation_snapshot(data: &DeviceViewData) -> AnimationSnapshot {
+    let animation = &data.animation;
+    AnimationSnapshot {
+        droplet_z: format!("{:.2} du", animation.droplet_z_du),
+        laser_phase: format!("{:.3}", animation.laser_phase),
+        laser_pulse: if animation.laser_pulse_on { "开" } else { "关" },
+        fault: fault_chinese(&animation.fault),
+        fault_index: fault_index(&animation.fault),
+        intensity_factor: animation.intensity_factor,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickReadback {
+    pub id_component: String,
+    pub x: String,
+    pub z: String,
+    pub intensity: String,
+}
+
+pub fn format_pick(pick: &Pick) -> PickReadback {
+    PickReadback {
+        id_component: format!("ray #{} · {}", pick.ray_id, pick.component),
+        x: format!("x {:.2} du", pick.x),
+        z: format!("z {:.2} du", pick.z),
+        intensity: format!("intensity {:.4}", pick.intensity),
+    }
+}
+
+/// 当前时间大于 10 tu 时滑轨扩到 `time + 2`，播放结束再回到 10。
+pub fn timeline_upper(playing: bool, time_tu: f64) -> f64 {
+    if playing {
+        10.0_f64.max(time_tu + 2.0)
+    } else {
+        10.0
+    }
+}
+
+/// 时间倒退时直接给终值，避免 150ms 淡入边界出现闪烁。
+pub fn fade_progress(now: f64, start: Option<f64>) -> f32 {
+    match start {
+        Some(s) if now.is_finite() && s.is_finite() && now >= s => {
+            ((now - s) * 1000.0 / FADE_DURATION_MS).clamp(0.0, 1.0) as f32
+        }
+        _ => 1.0,
+    }
+}
+
+pub fn fade_color(now: f64, start: Option<f64>, from: egui::Color32, to: egui::Color32) -> egui::Color32 {
+    theme::mix_color(from, to, fade_progress(now, start))
+}
+
+pub fn run_info(data: &DeviceViewData, kernel_ok: bool, in_flight: bool, elapsed_ms: Option<f64>) -> [String; 3] {
+    let elapsed = match elapsed_ms {
+        Some(ms) => format!("{:.1} ms（客户端量测）", ms),
+        None => "-- ms（客户端量测）".to_string(),
+    };
+    [
+        format!("内核 {}", if kernel_ok { "已就绪" } else { "不可用" }),
+        format!("队列 {}", if in_flight { "在途" } else { "空闲" }),
+        format!("本次 {} 条 · {}", data.metrics.ray_count, elapsed),
+    ]
+}
+
+pub fn technical_line(data: Option<&DeviceViewData>) -> String {
+    match data {
+        Some(data) => format!("{} · 2D {}", data.fidelity_level, data.plane),
+        None => TECH_LINE.to_string(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RegionRects {
@@ -159,6 +373,12 @@ pub struct WorkbenchApp {
     pub last_left_content_h: f32,
     /// PR7-06 画布相机、显示开关与拾取状态；PR7-07 通过 `picked()` 消费。
     pub canvas: CanvasState,
+    /// PR7-07 指标淡入：签名变化时记下 `ctx.input().time`，只插颜色不滚数字。
+    pub metric_signature: Option<String>,
+    pub metric_fade_start: Option<f64>,
+    /// 客户端量测的提交→完成耗时；不写归档、不冒充内核耗时。
+    pub last_run_start: Option<Instant>,
+    pub last_elapsed_ms: Option<f64>,
     // 本地教学参数：DeviceViewControls 没有对应字段，PR7-06 提交 config 时使用。
     pub source_sigma: f64,
     pub source_dose: f64,
@@ -180,6 +400,10 @@ impl Default for WorkbenchApp {
             params_dirty: false,
             last_left_content_h: 0.0,
             canvas: CanvasState::default(),
+            metric_signature: None,
+            metric_fade_start: None,
+            last_run_start: None,
+            last_elapsed_ms: None,
             source_sigma: 0.70,
             source_dose: 30.0,
             optics_na: 0.33,
@@ -207,6 +431,9 @@ impl WorkbenchApp {
         self.controls.fault = fault_index(&data.animation.fault);
         self.controls.time_tu = data.time_tu;
         self.controls.seed = data.seed;
+        if let Some(started) = self.last_run_start.take() {
+            self.last_elapsed_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+        }
         self.device_data = Some(data);
         self.error = None;
         self.job_in_flight = false;
@@ -222,7 +449,26 @@ impl WorkbenchApp {
     pub fn mark_submitted(&mut self) {
         self.job_in_flight = true;
         self.params_dirty = false;
+        self.last_run_start = Some(Instant::now());
         self.playback.note_submitted();
+    }
+
+    /// 三态由工作台状态统一驱动，与 PR7-06 画布覆盖层一致。
+    pub fn state(&self) -> WorkbenchState {
+        if self.error.is_some() {
+            WorkbenchState::Error
+        } else if self.job_in_flight {
+            WorkbenchState::Computing
+        } else if self.device_data.is_none() {
+            WorkbenchState::Empty
+        } else {
+            WorkbenchState::Ready
+        }
+    }
+
+    /// 播放/作业在途时才需要 50ms 轮询；其余瞬时动画由右栏按需请求重绘。
+    pub fn needs_continuous_repaint(&self) -> bool {
+        self.playback.playing || self.job_in_flight
     }
 
     /// 完成事件后推进 0.25 tu；超过 10 tu 回到时间轴起点。
@@ -704,90 +950,172 @@ impl WorkbenchApp {
 
     fn draw_right_panel(&mut self, ui: &mut egui::Ui, rect: egui::Rect, t: theme::LayoutTokens) {
         draw_frame(ui, rect, theme::C_SURFACE, theme::C_BORDER, theme::RADIUS_PANEL);
-        let picked = self.picked().cloned();
+        let compact = t == theme::LAYOUT_1366;
         let inner = rect.expand(-t.panel_pad);
-        let mut ui = child_ui(ui, inner, egui::Layout::top_down(egui::Align::LEFT));
-        ui.label(bold_text("实时指标", theme::FONT_TITLE, theme::C_TEXT));
-        if let Some(error) = &self.error {
-            ui.colored_label(theme::C_DANGER, format!("错误：{}", error));
-        }
-        ui.add_space(t.card_gap);
-        for row in 0..2 {
-            ui.horizontal(|ui| {
-                for col in 0..2 {
-                    let label = match (row, col) {
-                        (0, 0) => "命中率",
-                        (0, 1) => "均匀度",
-                        (1, 0) => "强度因子",
-                        _ => "平台偏移",
-                    };
-                    let _ = (label, col);
-                    ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(format!("{}  --", label))
-                                .size(theme::FONT_BODY)
-                                .color(theme::C_TEXT_MUTED),
-                        )
-                        .fill(theme::C_SURFACE_ALT)
-                        .stroke(egui::Stroke::new(theme::STROKE_BORDER, theme::C_BORDER))
-                        .min_size(egui::vec2(
-                            (inner.width() - t.card_gap) * 0.5,
-                            if t == theme::LAYOUT_1920 { 112.0 } else { 88.0 },
-                        )),
-                    );
-                    if col == 0 {
-                        ui.add_space(t.card_gap);
-                    }
-                }
-            });
-            ui.add_space(t.card_gap);
-        }
-        ui.label(
-            egui::RichText::new("详细指标由 PR7-07 补全；数值以内核返回为准")
-                .size(theme::FONT_BODY)
-                .color(theme::C_TEXT_MUTED),
+        let painter = ui.painter().clone();
+        let now = ui.ctx().input(|input| input.time);
+        let data = self.device_data.as_ref();
+        let state = self.state();
+
+        // 标题 + seed 胶囊：seed 取内核回读，空态回退到本地控件值。
+        let seed = data.map(|d| d.seed).unwrap_or(self.controls.seed);
+        painter.text(
+            egui::pos2(inner.min.x, inner.min.y + 9.0),
+            egui::Align2::LEFT_CENTER,
+            "实时指标",
+            bold_font(theme::FONT_TITLE),
+            theme::C_TEXT,
         );
-        ui.add_space(t.card_gap);
-        ui.label(bold_text("选中回读", theme::FONT_TITLE, theme::C_TEXT));
-        match picked {
-            Some(pick) => {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "ray #{} · {}",
-                        pick.ray_id, pick.component
-                    ))
-                    .size(theme::FONT_BODY)
-                    .color(theme::C_PRIMARY),
-                );
-                ui.label(
-                    egui::RichText::new(format!(
-                        "x {:.2} du · z {:.2} du",
-                        pick.x, pick.z
-                    ))
-                    .size(theme::FONT_BODY)
-                    .color(theme::C_TEXT_SECONDARY),
-                );
-                ui.label(
-                    egui::RichText::new(format!("intensity {:.4}", pick.intensity))
-                        .size(theme::FONT_BODY)
-                        .color(theme::C_TEXT_SECONDARY),
-                );
-                if ui.button("清除").clicked() {
-                    self.canvas.clear_picked();
-                }
-            }
-            None => {
-                ui.label(
-                    egui::RichText::new("点击光线顶点或命中点")
-                        .size(theme::FONT_BODY)
-                        .color(theme::C_TEXT_MUTED),
-                );
-                ui.label(
-                    egui::RichText::new("读取 ray_id / component / 坐标 / 强度")
-                        .size(theme::FONT_BODY)
-                        .color(theme::C_TEXT_MUTED),
+        draw_capsule(
+            &painter,
+            egui::Rect::from_min_size(
+                egui::pos2(inner.right() - 58.0, inner.min.y),
+                egui::vec2(58.0, 18.0),
+            ),
+            &format!("seed {}", seed),
+            theme::C_SURFACE_ALT,
+            theme::C_TEXT_SECONDARY,
+            theme::C_BORDER_STRONG,
+            theme::FONT_MICRO,
+        );
+
+        // 三态文字与画布一致；错误态保留上一帧并标『旧结果』。
+        let state_y = inner.min.y + 32.0;
+        match state {
+            WorkbenchState::Empty => {
+                painter.text(
+                    egui::pos2(inner.min.x, state_y),
+                    egui::Align2::LEFT_CENTER,
+                    "尚未运行 · 点『运行』生成光路",
+                    body_font(),
+                    theme::C_TEXT_MUTED,
                 );
             }
+            WorkbenchState::Computing => {
+                painter.text(
+                    egui::pos2(inner.min.x, state_y),
+                    egui::Align2::LEFT_CENTER,
+                    "正在重算光路…（保留上一帧）",
+                    body_font(),
+                    theme::C_WARN,
+                );
+            }
+            WorkbenchState::Error => {
+                let reason = self
+                    .error
+                    .as_deref()
+                    .map(format_device_view_error)
+                    .unwrap_or_default();
+                let short: String = reason.chars().take(18).collect();
+                painter.text(
+                    egui::pos2(inner.min.x, state_y),
+                    egui::Align2::LEFT_CENTER,
+                    short,
+                    body_font(),
+                    theme::C_DANGER,
+                );
+                draw_capsule(
+                    &painter,
+                    egui::Rect::from_min_size(
+                        egui::pos2(inner.right() - 50.0, state_y - 9.0),
+                        egui::vec2(50.0, 18.0),
+                    ),
+                    OLD_RESULT_LABEL,
+                    theme::mix_color(theme::C_SURFACE, theme::C_WARN, 0.12),
+                    theme::C_WARN,
+                    theme::C_WARN,
+                    theme::FONT_MICRO,
+                );
+            }
+            WorkbenchState::Ready => {
+                painter.text(
+                    egui::pos2(inner.min.x, state_y),
+                    egui::Align2::LEFT_CENTER,
+                    "数值来自内核最新回读",
+                    body_font(),
+                    theme::C_TEXT_MUTED,
+                );
+            }
+        }
+
+        // 指标签名变化才重置淡入起点；静态时 fade_progress 到 1 后不再重绘。
+        let snapshot = data.map(metric_snapshot).unwrap_or_else(MetricSnapshot::empty);
+        let signature = snapshot.signature();
+        if self.metric_signature.as_deref() != Some(signature.as_str()) {
+            self.metric_signature = Some(signature);
+            self.metric_fade_start = Some(now);
+        }
+        let fade = fade_progress(now, self.metric_fade_start);
+        if fade < 1.0 {
+            let remain = ((1.0 - fade) * FADE_DURATION_MS as f32).ceil() as u64 + 16;
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(remain));
+        }
+        let value_color = fade_color(now, self.metric_fade_start, theme::C_TEXT_MUTED, theme::C_TEXT);
+
+        let card_h = if compact { 88.0 } else { 112.0 };
+        let card_w = (inner.width() - t.card_gap) * 0.5;
+        let cards_y = inner.min.y + 50.0;
+        let cards = [
+            ("命中率", snapshot.hit_rate.as_str(), "", snapshot.ray_fraction.as_str(), Some(snapshot.hit_bar)),
+            ("均匀度", snapshot.uniformity.as_str(), "", snapshot.uniformity_range.as_str(), Some(snapshot.uniformity_bar)),
+            ("强度因子", snapshot.intensity_factor.as_str(), snapshot.intensity_percent.as_str(), "相对亮度", None),
+            ("平台偏移", snapshot.stage_offset.as_str(), "", "X 方向", None),
+        ];
+        for (index, (label, value, unit, caption, bar)) in cards.iter().enumerate() {
+            let row = index / 2;
+            let col = index % 2;
+            let card_rect = egui::Rect::from_min_size(
+                egui::pos2(inner.min.x + col as f32 * (card_w + t.card_gap), cards_y + row as f32 * (card_h + t.card_gap)),
+                egui::vec2(card_w, card_h),
+            );
+            draw_metric_card(&painter, card_rect, label, value, unit, caption, *bar, value_color, compact);
+            if *label == "强度因子" {
+                ui.interact(card_rect, egui::Id::new("metric_intensity_tooltip"), egui::Sense::hover())
+                    .on_hover_text(INTENSITY_TOOLTIP);
+            }
+        }
+
+        let ray_y = cards_y + 2.0 * card_h + t.card_gap + 14.0;
+        let totals = data.map(ray_totals).unwrap_or_default();
+        draw_ray_distribution(&painter, inner.min.x, inner.width(), ray_y, &totals);
+
+        let anim_y = ray_y + 104.0;
+        draw_animation(&painter, inner.min.x, inner.width(), anim_y, data.map(animation_snapshot));
+
+        let read_y = anim_y + if compact { 106.0 } else { 122.0 };
+        let picked = self.picked().cloned();
+        if draw_pick_readback(ui, inner.min.x, inner.width(), read_y, picked.as_ref(), compact) {
+            self.canvas.clear_picked();
+        }
+
+        // 1920 才展示运行信息与技术行；1366 隐藏，不为它们压缩上方内容。
+        if !compact {
+            let info = data
+                .map(|d| run_info(d, self.kernel_status_ok, self.job_in_flight, self.last_elapsed_ms))
+                .unwrap_or_else(|| {
+                    [
+                        format!("内核 {}", if self.kernel_status_ok { "已就绪" } else { "不可用" }),
+                        format!("队列 {}", if self.job_in_flight { "在途" } else { "空闲" }),
+                        "本次 -- 条 · -- ms（客户端量测）".to_string(),
+                    ]
+                });
+            let info_y = inner.max.y - 56.0;
+            for (index, line) in info.iter().enumerate() {
+                painter.text(
+                    egui::pos2(inner.min.x, info_y + index as f32 * 17.0),
+                    egui::Align2::LEFT_CENTER,
+                    line,
+                    body_font(),
+                    theme::C_TEXT_MUTED,
+                );
+            }
+            painter.text(
+                egui::pos2(inner.min.x, inner.max.y - 4.0),
+                egui::Align2::LEFT_CENTER,
+                technical_line(data),
+                egui::FontId::new(theme::FONT_MICRO, egui::FontFamily::Monospace),
+                theme::C_TEXT_MUTED,
+            );
         }
     }
 
@@ -800,45 +1128,159 @@ impl WorkbenchApp {
         draw_frame(ui, rect, theme::C_SURFACE, theme::C_BORDER, theme::RADIUS_PANEL);
         let compact = t == theme::LAYOUT_1366;
         let inner = rect.expand(-t.panel_pad);
-        let mut ui = child_ui(ui, inner, egui::Layout::left_to_right(egui::Align::Center));
+        let painter = ui.painter();
+        let cy = rect.center().y;
+
+        // 左侧：30px 自绘播放圆钮 + 文字播放状态。
+        let play_center = egui::pos2(inner.min.x + 15.0, cy);
+        let play_hit = egui::Rect::from_center_size(play_center, egui::vec2(30.0, 30.0));
         let mut play_start = false;
-        let play_text = if self.playback.playing { "暂停" } else { "播放" };
         if ui
-            .add(
-                egui::Button::new(play_text)
-                    .fill(theme::C_PRIMARY)
-                    .stroke(egui::Stroke::new(theme::STROKE_BORDER, theme::C_PRIMARY))
-                    .min_size(egui::vec2(66.0, 28.0)),
-            )
+            .interact(play_hit, egui::Id::new("workbench_bottom_play"), egui::Sense::click())
             .clicked()
         {
             play_start = self.toggle_playback();
         }
-        ui.add_space(t.gap);
-        let before = self.controls.time_tu;
-        let changed = ui
-            .add(
-                egui::Slider::new(&mut self.controls.time_tu, TIMELINE_RANGE.0..=TIMELINE_RANGE.1)
-                    .text("时间")
-                    .suffix(" tu"),
-            )
-            .changed();
-        self.params_dirty |= changed && before != self.controls.time_tu;
-        ui.add_space(t.gap);
-        ui.label(
-            egui::RichText::new(format!("故障：{}", fault_label(self.controls.fault)))
-                .size(theme::FONT_BODY)
-                .color(theme::C_TEXT_SECONDARY),
+        painter.circle_filled(play_center, 15.0, theme::C_PRIMARY);
+        if self.playback.playing {
+            for dx in [-4.0, 4.0] {
+                painter.line_segment(
+                    [
+                        egui::pos2(play_center.x + dx, play_center.y - 5.0),
+                        egui::pos2(play_center.x + dx, play_center.y + 5.0),
+                    ],
+                    egui::Stroke::new(2.5_f32, theme::C_ON_PRIMARY),
+                );
+            }
+        } else {
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(play_center.x - 4.0, play_center.y - 6.0),
+                    egui::pos2(play_center.x - 4.0, play_center.y + 6.0),
+                    egui::pos2(play_center.x + 6.0, play_center.y),
+                ],
+                theme::C_ON_PRIMARY,
+                egui::epaint::PathStroke::NONE,
+            ));
+        }
+        let mut x = inner.min.x + 40.0;
+        painter.text(
+            egui::pos2(x, cy),
+            egui::Align2::LEFT_CENTER,
+            if self.playback.playing { "播放中" } else { "已暂停" },
+            body_font(),
+            theme::C_TEXT_SECONDARY,
         );
-        ui.add_space(t.gap);
-        ui.label(
-            egui::RichText::new(if compact {
-                "Ctrl+滚轮缩放"
-            } else {
-                "拖拽平移 · Ctrl+滚轮缩放 · 点击回读"
-            })
-            .size(theme::FONT_BODY)
-            .color(theme::C_TEXT_MUTED),
+        x += 56.0;
+        painter.text(
+            egui::pos2(x, cy),
+            egui::Align2::LEFT_CENTER,
+            "时间",
+            body_font(),
+            theme::C_TEXT_MUTED,
+        );
+        x += 36.0;
+        painter.text(
+            egui::pos2(x, cy),
+            egui::Align2::LEFT_CENTER,
+            format!("{:.2}", self.controls.time_tu),
+            egui::FontId::new(theme::FONT_TITLE, egui::FontFamily::Monospace),
+            theme::C_TEXT,
+        );
+        x += 52.0;
+        painter.text(
+            egui::pos2(x, cy),
+            egui::Align2::LEFT_CENTER,
+            "tu",
+            egui::FontId::new(theme::FONT_MICRO, egui::FontFamily::Monospace),
+            theme::C_TEXT_MUTED,
+        );
+
+        // 时间轴：0–10 tu，11 个 1 tu 刻度；播放时范围扩到 max(10, time+2)。
+        let hint = if compact { "Ctrl+滚轮缩放" } else { "拖拽平移 · Ctrl+滚轮缩放 · 点击回读" };
+        let fault_w = 152.0;
+        let track_x = x + 22.0;
+        let track_right = inner.right() - fault_w - 24.0 - hint.chars().count() as f32 * 7.0 - 2.0 * t.gap;
+        let track_w = (track_right - track_x).max(80.0);
+        let track = egui::Rect::from_min_size(egui::pos2(track_x, cy - 2.0), egui::vec2(track_w, 4.0));
+        let upper = timeline_upper(self.playback.playing, self.controls.time_tu);
+        let ratio = (self.controls.time_tu / upper).clamp(0.0, 1.0) as f32;
+        let response = ui.interact(
+            track.expand(6.0),
+            egui::Id::new("workbench_timeline_slider"),
+            egui::Sense::click_and_drag(),
+        );
+        if response.clicked() || response.dragged() {
+            if let Some(pointer) = ui.ctx().pointer_interact_pos() {
+                let picked = ((pointer.x - track.min.x) / track.width()).clamp(0.0, 1.0) as f64;
+                let value = ((picked * upper * 100.0).round() / 100.0).min(upper);
+                if (value - self.controls.time_tu).abs() > 1e-6 {
+                    self.controls.time_tu = value;
+                    self.params_dirty = true;
+                }
+            }
+        }
+        painter.rect_filled(track, egui::CornerRadius::same(theme::RADIUS_XS), theme::C_BORDER);
+        painter.rect_filled(
+            egui::Rect::from_min_size(track.min, egui::vec2(track_w * ratio, 4.0)),
+            egui::CornerRadius::same(theme::RADIUS_XS),
+            theme::C_PRIMARY,
+        );
+        for tick in 0..=10 {
+            let tick_x = track.min.x + tick as f32 / 10.0 * track_w;
+            painter.line_segment(
+                [egui::pos2(tick_x, cy - 5.0), egui::pos2(tick_x, cy + 5.0)],
+                egui::Stroke::new(theme::STROKE_BORDER, theme::C_BORDER_STRONG),
+            );
+        }
+        painter.circle_filled(
+            egui::pos2(track.min.x + track_w * ratio, cy),
+            6.0,
+            theme::C_PRIMARY,
+        );
+        painter.text(
+            egui::pos2(track.min.x, cy + 12.0),
+            egui::Align2::LEFT_CENTER,
+            "0",
+            egui::FontId::new(theme::FONT_MICRO, egui::FontFamily::Monospace),
+            theme::C_TEXT_MUTED,
+        );
+        painter.text(
+            egui::pos2(track.min.x + track_w, cy + 12.0),
+            egui::Align2::RIGHT_CENTER,
+            "10 tu",
+            egui::FontId::new(theme::FONT_MICRO, egui::FontFamily::Monospace),
+            theme::C_TEXT_MUTED,
+        );
+
+        // 右侧：故障胶囊（圆点颜色随故障）与操作提示。
+        let fault_rect = egui::Rect::from_min_size(
+            egui::pos2(inner.right() - 24.0 - hint.chars().count() as f32 * 7.0 - fault_w - t.gap, cy - 10.0),
+            egui::vec2(fault_w, 20.0),
+        );
+        let fault = self.controls.fault;
+        let color = fault_color(fault);
+        painter.rect_filled(fault_rect, egui::CornerRadius::same(theme::RADIUS_XS), theme::C_SURFACE_ALT);
+        painter.rect_stroke(
+            fault_rect,
+            egui::CornerRadius::same(theme::RADIUS_XS),
+            egui::Stroke::new(theme::STROKE_BORDER, color),
+            egui::StrokeKind::Inside,
+        );
+        painter.circle_filled(egui::pos2(fault_rect.min.x + 11.0, cy), 3.5, color);
+        painter.text(
+            egui::pos2(fault_rect.min.x + 20.0, cy),
+            egui::Align2::LEFT_CENTER,
+            format!("故障：{}", fault_label(fault)),
+            body_font(),
+            theme::C_TEXT_SECONDARY,
+        );
+        painter.text(
+            egui::pos2(inner.right(), cy),
+            egui::Align2::RIGHT_CENTER,
+            hint,
+            body_font(),
+            theme::C_TEXT_MUTED,
         );
         play_start
     }
@@ -931,10 +1373,276 @@ fn f64_slider(
     }
 }
 
+// ---------------------------------------------------------------------------
+// PR7-07 右栏绘制小工具：仅消费内核回读与令牌，不含任何示意数值。
+// ---------------------------------------------------------------------------
+
+fn body_font() -> egui::FontId {
+    egui::FontId::new(theme::FONT_BODY, egui::FontFamily::Proportional)
+}
+
+fn draw_capsule(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    text: &str,
+    fill: egui::Color32,
+    text_color: egui::Color32,
+    stroke: egui::Color32,
+    font_size: f32,
+) {
+    painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS_XS), fill);
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(theme::RADIUS_XS),
+        egui::Stroke::new(theme::STROKE_BORDER, stroke),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::new(font_size, egui::FontFamily::Monospace),
+        text_color,
+    );
+}
+
+fn draw_metric_card(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    label: &str,
+    value: &str,
+    unit: &str,
+    caption: &str,
+    bar: Option<f64>,
+    value_color: egui::Color32,
+    compact: bool,
+) {
+    painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS_CARD), theme::C_SURFACE_ALT);
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(theme::RADIUS_CARD),
+        egui::Stroke::new(theme::STROKE_BORDER, theme::C_BORDER),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        egui::pos2(rect.min.x + 8.0, rect.min.y + (if compact { 13.0 } else { 16.0 })),
+        egui::Align2::LEFT_CENTER,
+        label,
+        body_font(),
+        theme::C_TEXT_MUTED,
+    );
+    let value_size = if compact { theme::FONT_METRIC - 2.0 } else { theme::FONT_METRIC };
+    let value_y = rect.min.y + if compact { 40.0 } else { 51.0 };
+    let value_x = rect.min.x + 8.0;
+    painter.text(
+        egui::pos2(value_x, value_y),
+        egui::Align2::LEFT_CENTER,
+        value,
+        egui::FontId::new(value_size, egui::FontFamily::Monospace),
+        value_color,
+    );
+    if !unit.is_empty() {
+        let advance = value.chars().count() as f32 * value_size * 0.62;
+        painter.text(
+            egui::pos2(value_x + advance + 4.0, value_y),
+            egui::Align2::LEFT_CENTER,
+            unit,
+            egui::FontId::new(theme::FONT_MICRO, egui::FontFamily::Monospace),
+            theme::C_TEXT_SECONDARY,
+        );
+    }
+    painter.text(
+        egui::pos2(rect.min.x + 8.0, rect.min.y + if compact { 64.0 } else { 80.0 }),
+        egui::Align2::LEFT_CENTER,
+        caption,
+        body_font(),
+        theme::C_TEXT_MUTED,
+    );
+    if let Some(ratio) = bar {
+        let track = egui::Rect::from_min_size(
+            egui::pos2(rect.min.x + 8.0, rect.max.y - 6.0),
+            egui::vec2(rect.width() - 16.0, 3.0),
+        );
+        painter.rect_filled(track, egui::CornerRadius::ZERO, theme::C_BORDER);
+        painter.rect_filled(
+            egui::Rect::from_min_size(track.min, egui::vec2(track.width() * ratio.clamp(0.0, 1.0) as f32, 3.0)),
+            egui::CornerRadius::ZERO,
+            theme::C_PRIMARY,
+        );
+    }
+}
+
+fn draw_ray_distribution(painter: &egui::Painter, x: f32, width: f32, y: f32, totals: &RayTotals) {
+    painter.text(
+        egui::pos2(x, y + 8.0),
+        egui::Align2::LEFT_CENTER,
+        "光线去向",
+        bold_font(theme::FONT_TITLE),
+        theme::C_TEXT,
+    );
+    let bar = egui::Rect::from_min_size(egui::pos2(x, y + 20.0), egui::vec2(width, 6.0));
+    painter.rect_filled(bar, egui::CornerRadius::ZERO, theme::C_BORDER);
+    let entries = [
+        (totals.wafer_hit, theme::C_RAY_HIT, "晶圆命中"),
+        (totals.mask_absorbed, theme::C_RAY_ABSORBED, "掩模吸收"),
+        (totals.missed, theme::C_RAY_MISSED, "未收集"),
+    ];
+    let mut cursor = bar.min.x;
+    for (count, color, _) in entries {
+        if totals.total == 0 {
+            break;
+        }
+        let w = bar.width() * count as f32 / totals.total as f32;
+        if w > 0.0 {
+            painter.rect_filled(
+                egui::Rect::from_min_size(egui::pos2(cursor, bar.min.y), egui::vec2(w, 6.0)),
+                egui::CornerRadius::ZERO,
+                color,
+            );
+            cursor += w;
+        }
+    }
+    for (index, (count, color, label)) in entries.iter().enumerate() {
+        let row_y = y + 40.0 + index as f32 * 18.0;
+        painter.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(x, row_y - 2.0), egui::vec2(10.0, 4.0)),
+            egui::CornerRadius::ZERO,
+            *color,
+        );
+        painter.text(
+            egui::pos2(x + 16.0, row_y),
+            egui::Align2::LEFT_CENTER,
+            *label,
+            body_font(),
+            theme::C_TEXT_SECONDARY,
+        );
+        painter.text(
+            egui::pos2(x + width, row_y),
+            egui::Align2::RIGHT_CENTER,
+            count.to_string(),
+            egui::FontId::new(theme::FONT_BODY, egui::FontFamily::Monospace),
+            theme::C_TEXT,
+        );
+    }
+}
+
+fn draw_animation(
+    painter: &egui::Painter,
+    x: f32,
+    width: f32,
+    y: f32,
+    anim: Option<AnimationSnapshot>,
+) {
+    painter.text(
+        egui::pos2(x, y + 8.0),
+        egui::Align2::LEFT_CENTER,
+        "动画",
+        bold_font(theme::FONT_TITLE),
+        theme::C_TEXT,
+    );
+    let rows = [
+        ("锡滴 Z", anim.as_ref().map(|a| a.droplet_z.as_str()).unwrap_or("--")),
+        ("激光相位", anim.as_ref().map(|a| a.laser_phase.as_str()).unwrap_or("--")),
+    ];
+    for (index, (label, value)) in rows.iter().enumerate() {
+        let row_y = y + 30.0 + index as f32 * 18.0;
+        painter.text(egui::pos2(x, row_y), egui::Align2::LEFT_CENTER, *label, body_font(), theme::C_TEXT_MUTED);
+        painter.text(
+            egui::pos2(x + width, row_y),
+            egui::Align2::RIGHT_CENTER,
+            *value,
+            egui::FontId::new(theme::FONT_BODY, egui::FontFamily::Monospace),
+            theme::C_TEXT_SECONDARY,
+        );
+    }
+    let pulse = anim.as_ref().map(|a| a.laser_pulse).unwrap_or("--");
+    let pulse_y = y + 66.0;
+    painter.text(egui::pos2(x, pulse_y), egui::Align2::LEFT_CENTER, "激光脉冲", body_font(), theme::C_TEXT_MUTED);
+    draw_capsule(
+        painter,
+        egui::Rect::from_min_size(egui::pos2(x + width - 46.0, pulse_y - 9.0), egui::vec2(46.0, 18.0)),
+        pulse,
+        theme::C_SURFACE_ALT,
+        theme::C_TEXT_SECONDARY,
+        theme::C_BORDER_STRONG,
+        theme::FONT_BODY,
+    );
+    let fault = anim.as_ref().map(|a| a.fault).unwrap_or("--");
+    let fault_index = anim.as_ref().map(|a| a.fault_index).unwrap_or(0);
+    let fault_y = y + 88.0;
+    painter.text(egui::pos2(x, fault_y), egui::Align2::LEFT_CENTER, "当前故障", body_font(), theme::C_TEXT_MUTED);
+    draw_capsule(
+        painter,
+        egui::Rect::from_min_size(egui::pos2(x + width - 86.0, fault_y - 9.0), egui::vec2(86.0, 18.0)),
+        fault,
+        theme::mix_color(theme::C_SURFACE, fault_color(fault_index), 0.10),
+        fault_color(fault_index),
+        fault_color(fault_index),
+        theme::FONT_BODY,
+    );
+}
+
+fn draw_pick_readback(
+    ui: &mut egui::Ui,
+    x: f32,
+    _width: f32,
+    y: f32,
+    picked: Option<&Pick>,
+    compact: bool,
+) -> bool {
+    let painter = ui.painter();
+    painter.text(
+        egui::pos2(x, y + 8.0),
+        egui::Align2::LEFT_CENTER,
+        "选中回读",
+        bold_font(theme::FONT_TITLE),
+        theme::C_TEXT,
+    );
+    match picked {
+        Some(pick) => {
+            let text = format_pick(pick);
+            for (index, (line, color)) in [
+                (text.id_component.as_str(), theme::C_PRIMARY),
+                (text.x.as_str(), theme::C_TEXT_SECONDARY),
+                (text.z.as_str(), theme::C_TEXT_SECONDARY),
+                (text.intensity.as_str(), theme::C_TEXT_SECONDARY),
+            ]
+            .iter()
+            .enumerate()
+            {
+                painter.text(
+                    egui::pos2(x, y + 30.0 + index as f32 * 17.0),
+                    egui::Align2::LEFT_CENTER,
+                    *line,
+                    body_font(),
+                    *color,
+                );
+            }
+            let button = egui::Rect::from_min_size(
+                egui::pos2(x, y + 104.0),
+                egui::vec2(64.0, if compact { 22.0 } else { 26.0 }),
+            );
+            ui.put(button, egui::Button::new("清除")).clicked()
+        }
+        None => {
+            for (index, line) in EMPTY_PICK_LINES.iter().enumerate() {
+                painter.text(
+                    egui::pos2(x, y + 32.0 + index as f32 * 18.0),
+                    egui::Align2::LEFT_CENTER,
+                    *line,
+                    body_font(),
+                    theme::C_TEXT_MUTED,
+                );
+            }
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::panels::device_view::{device_view_request_json, FAULT_OPTIONS};
+    use crate::panels::device_view::{device_view_request_json, parse_device_view_json, FAULT_OPTIONS};
 
     #[test]
     fn layout_regions_match_1920_frozen_sizes() {
@@ -1059,5 +1767,145 @@ mod tests {
         assert!(app.picked().is_none());
         app.canvas.clear_picked();
         assert!(app.picked().is_none());
+    }
+
+    fn fixture_data() -> DeviceViewData {
+        parse_device_view_json(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../data/examples/cli_outputs/device_view_default.json"
+        )))
+        .expect("默认归档必须可解析")
+    }
+
+    #[test]
+    fn metric_cards_format_kernel_values_and_adversarial_numbers() {
+        let mut data = fixture_data();
+        let snapshot = metric_snapshot(&data);
+        assert_eq!(snapshot.hit_rate, "85.7%");
+        assert_eq!(snapshot.ray_fraction, "18 / 21 条");
+        assert_eq!(snapshot.uniformity, "0.889");
+        assert_eq!(snapshot.uniformity_range, "0.00–1.00");
+        assert!((snapshot.hit_bar - data.metrics.throughput).abs() < 1e-9);
+        assert!((snapshot.uniformity_bar - data.metrics.uniformity).abs() < 1e-9);
+
+        // 对抗样例：0.5 / 1.85 必须显示为 50% / +1.85 du，不是设计稿示意数字。
+        data.animation.intensity_factor = 0.5;
+        data.animation.stage_offset_x_du = 1.85;
+        let adversarial = metric_snapshot(&data);
+        assert_eq!(adversarial.intensity_factor, "0.50");
+        assert_eq!(adversarial.intensity_percent, "50%");
+        assert_eq!(adversarial.stage_offset, "+1.85 du");
+        assert!(!adversarial.stage_offset.contains("12.0"));
+        assert!(!adversarial.intensity_factor.contains("0.733"));
+        assert_eq!(technical_line(Some(&data)), "teaching_v0.1 · 2D XZ");
+        assert_eq!(format_signed_du(-0.001), "+0.00 du");
+    }
+
+    #[test]
+    fn fault_labels_cover_five_enums_without_exposing_wire_names() {
+        assert_eq!(FAULT_OPTIONS.len(), FAULT_LABELS.len());
+        for (wire, chinese) in FAULT_OPTIONS.iter().zip(FAULT_LABELS.iter()) {
+            assert_eq!(fault_chinese(wire), *chinese);
+            assert!(!chinese.contains('_'));
+            assert!(!chinese.chars().any(|c| c.is_ascii_alphabetic()));
+            assert!(!theme::contains_forbidden_phrase(chinese));
+        }
+        assert_eq!(fault_chinese("unknown"), "无故障");
+        let mut data = fixture_data();
+        data.animation.fault = "contamination_spike".to_string();
+        let anim = animation_snapshot(&data);
+        assert_eq!(anim.fault, "污染突增");
+        assert_eq!(fault_color(anim.fault_index), theme::C_VIZ_MASK);
+        assert_eq!(fault_color(4), theme::C_DANGER);
+    }
+
+    #[test]
+    fn three_states_and_error_keeps_previous_frame() {
+        let mut app = WorkbenchApp::default();
+        assert_eq!(app.state(), WorkbenchState::Empty);
+        app.set_data(fixture_data());
+        assert_eq!(app.state(), WorkbenchState::Ready);
+        app.mark_submitted();
+        assert_eq!(app.state(), WorkbenchState::Computing);
+        assert!(app.needs_continuous_repaint());
+        app.set_error("device_view 作业失败：测试".to_string());
+        assert_eq!(app.state(), WorkbenchState::Error);
+        assert!(app.device_data.is_some());
+        assert!(!app.needs_continuous_repaint());
+        assert!(!app.playback.playing);
+        assert_eq!(format_device_view_error(&app.error.clone().unwrap()), "device_view 失败：测试");
+    }
+
+    #[test]
+    fn pick_readback_formats_all_four_fields() {
+        let pick = Pick {
+            ray_id: 10,
+            component: "wafer".to_string(),
+            x: 95.0,
+            z: -63.0,
+            intensity: 0.4438,
+        };
+        let text = format_pick(&pick);
+        assert_eq!(text.id_component, "ray #10 · wafer");
+        assert_eq!(text.x, "x 95.00 du");
+        assert_eq!(text.z, "z -63.00 du");
+        assert_eq!(text.intensity, "intensity 0.4438");
+        assert_eq!(EMPTY_PICK_LINES.len(), 2);
+        assert!(EMPTY_PICK_LINES.iter().all(|line| !theme::contains_forbidden_phrase(line)));
+    }
+
+    #[test]
+    fn fade_progress_boundaries_do_not_flash() {
+        assert_eq!(fade_progress(1.0, Some(1.0)), 0.0);
+        let mid = fade_progress(1.075, Some(1.0));
+        assert!(mid > 0.0 && mid < 1.0, "150ms 淡入中间值应连续，实际 {}", mid);
+        assert_eq!(fade_progress(1.15, Some(1.0)), 1.0);
+        assert_eq!(fade_progress(2.0, Some(1.0)), 1.0);
+        assert_eq!(fade_progress(0.9, Some(1.0)), 1.0, "时间倒退直接给终值，避免闪烁");
+        assert_eq!(fade_color(1.0, Some(1.0), theme::C_TEXT_MUTED, theme::C_TEXT), theme::C_TEXT_MUTED);
+        assert_eq!(fade_color(1.15, Some(1.0), theme::C_TEXT_MUTED, theme::C_TEXT), theme::C_TEXT);
+        assert_eq!(fade_progress(5.0, None), 1.0);
+    }
+
+    #[test]
+    fn ray_totals_follow_kernel_terminated_reason() {
+        let data = fixture_data();
+        let totals = ray_totals(&data);
+        assert_eq!(totals.wafer_hit, 18);
+        assert_eq!(totals.mask_absorbed, 1);
+        assert_eq!(totals.missed, 2);
+        assert_eq!(totals.total, data.rays.len());
+        assert_eq!(
+            totals.wafer_hit + totals.mask_absorbed + totals.missed,
+            totals.total
+        );
+    }
+
+    #[test]
+    fn timeline_range_and_playback_step_stay_teaching_units() {
+        assert_eq!(DEFAULT_STEP_TU, 0.25);
+        assert_eq!(timeline_upper(false, 12.0), 10.0);
+        assert_eq!(timeline_upper(true, 12.5), 14.5);
+        let mut app = WorkbenchApp::default();
+        app.controls.time_tu = 1.0;
+        app.playback.toggle();
+        app.mark_submitted();
+        let next = app.take_next_playback().expect("播放中应推进下一帧");
+        assert_eq!(next.time_tu, 1.25);
+        app.controls.time_tu = 9.9;
+        app.mark_submitted();
+        assert_eq!(app.take_next_playback().unwrap().time_tu, 0.0, "超过 10 tu 回到起点");
+    }
+
+    #[test]
+    fn run_info_is_client_measured_and_honest() {
+        let data = fixture_data();
+        let info = run_info(&data, true, false, Some(0.8));
+        assert_eq!(info[0], "内核 已就绪");
+        assert_eq!(info[1], "队列 空闲");
+        assert_eq!(info[2], "本次 21 条 · 0.8 ms（客户端量测）");
+        assert_eq!(run_info(&data, false, true, None)[1], "队列 在途");
+        assert_eq!(INTENSITY_TOOLTIP, "教学相对值，非功率/反射率");
+        assert!(!theme::contains_forbidden_phrase(INTENSITY_TOOLTIP));
     }
 }

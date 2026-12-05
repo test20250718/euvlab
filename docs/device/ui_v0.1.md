@@ -101,3 +101,35 @@
 - 新增 `panels/workbench_canvas.rs` 单测 13 项：z 方向不翻转、x 不翻转、缩放 clamp、6px 拾取、IF 从 mapping 读取、末端 28% 弧长、对抗样例（见下）、带符号偏移文案、1366 碰撞隐藏、页脚红线原文、错误前缀去重、进度条围栏、归档 10 组件/8 点光线；另在工作台补 2 项（config 映射、回读状态）。
 - **对抗样例**：构造 `animation.intensity_factor=0.5` 与 `animation.stage_offset_x_du=1.85`，直接断言 `ray_body_alpha` / `ray_tail_alpha` 的乘子为 0.5、`stage_offset_text` 为 `平台偏移 +1.85 du` 且不含 `12.0`、几何平移 `55 → 56.85`。界面不会写着 `+12.0 du` 而数据是 `1.85`。
 - 带真实 DLL 的完整轮次：`EUV_DLL_PATH=E:/my-works/euvlab/build_manual/euv.dll`，`CARGO_TARGET_DIR` 指向系统临时目录；C ABI / `device_view` 字段语义 / 组件 id / 故障枚举均未改，未新增 Rust 依赖，未提交 git。
+
+## 8. PR7-07 右栏指标、动画、回读与状态
+
+### 8.1 右栏（1920 / 1366）
+
+- 标题 `实时指标` + 右侧 `seed N` mono 胶囊；seed 取 `DeviceViewData.seed`，空态回退本地控件值。
+- 2×2 指标卡（1920 124×112 / 1366 92×88）：标签 12px、数值 22px（1366 为 20px）mono、单位/副行 12px、命中率与均匀度带 3px 比例条。
+  - 命中率 = `metrics.throughput` 百分比，副行 `hit_count / ray_count 条`；均匀度 = `metrics.uniformity` 保留 3 位，副行 `0.00–1.00`。
+  - 强度因子 = `animation.intensity_factor` 保留 2 位 + 教学百分比，副行 `相对亮度`；hover tooltip 固定为 `教学相对值，非功率/反射率`。
+  - 平台偏移 = `animation.stage_offset_x_du` 带符号保留 2 位（如 `+1.85 du`），副行 `X 方向`；负数显示 `-`，零附近不写 `-0.00`。
+- 光线去向：6px 堆叠条按 `rays[].terminated_reason` 在客户端统计三类数量，下面 3 行图例 + 数字；与画布同一份 `DeviceViewData`，数量随配置/故障变化。
+- 动画字段：锡滴 Z = `animation.droplet_z_du`，激光相位 = `animation.laser_phase`，`激光脉冲` 胶囊读 `laser_pulse_on`，`当前故障` 胶囊只显示中文文案（由冻结五枚举映射），不暴露枚举名。
+- 选中回读：空态两行提示；有 `Pick` 时显示 `ray #id · component`、`x/z du`、`intensity`，数据来自 `WorkbenchApp::picked()`（PR7-06 画布拾取），“清除”按钮调用 `canvas.clear_picked()`；Esc 由画布侧同步清除。
+- 仅 1920 显示三段运行信息（内核就绪/队列空闲/本次条数与耗时）与底部 `teaching_v0.1 · 2D XZ`；耗时是提交→完成的客户端量测，明确标注，不冒充内核耗时，不入归档。1366 隐藏这两块。
+
+### 8.2 底栏与时间轴
+
+- 30px 自绘圆形播放钮与文字播放状态；`时间 {:.2} tu`；滑轨 0–10 tu、11 个 1 tu 刻度、12px 拇指、两端 `0` / `10 tu`。
+- 播放时按 `DEFAULT_STEP_TU=0.25` 推进，滑轨上限扩到 `max(10, time+2)`；超过 10 tu 回到 0。拖动滑轨只改本地值并标脏，点运行/播放步进才提交。
+- 右侧故障胶囊的圆点颜色按设计稿 §8 编码（灰/琥珀/琥珀/紫/红），文案为中文；操作提示 1920 为完整串、1366 缩短为 `Ctrl+滚轮缩放`。
+
+### 8.3 动效与三态
+
+- 指标数值变化时记录 `ctx.input().time`，150ms 内从 muted 插值到目标色；只插颜色，不滚动数字。时间倒退或超出窗口直接给终值，避免边界闪烁。
+- `WorkbenchApp::needs_continuous_repaint()` 仅在播放/作业在途为真；静态时主循环不再每 50ms 请求重绘，淡入剩余时间由右栏按需 `request_repaint_after`。
+- 三态由 `WorkbenchApp::state()` 统一给出，与画布一致：空态提示尚未运行、计算中提示正在重算并保留上一帧、错误态保留上一帧并标 `旧结果`，不静默回退。错误文案画布与右栏共用 `format_device_view_error` 前缀，不重复。
+
+### 8.4 验证与对抗样例
+
+- 本卡新增 9 项 Rust 单测：指标格式化、五故障中文映射、三态与错误保留旧帧、回读四字段、150ms 淡入边界、光线去向统计、时间轴范围与步进、运行信息来源、红线/tooltip 文案。
+- **对抗样例**：构造 `animation.intensity_factor=0.5` 与 `animation.stage_offset_x_du=1.85`，断言右栏格式化为 `0.50` + `50%`、`+1.85 du`，且不含 `0.733` / `12.0`；与 PR7-06 画布侧对抗样例同源同值。
+- 带真实 DLL 全套 `cargo test`：114 passed / 0 failed / 0 filtered；未新增依赖，未改构建系统 / 内核 / C ABI / PR7-06 画布绘制核心；未提交 git。
