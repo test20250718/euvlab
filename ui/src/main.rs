@@ -13,6 +13,8 @@ mod export;
 mod ffi;
 mod panels;
 mod render;
+mod theme;
+mod workbench;
 
 #[cfg(test)]
 mod acceptance;
@@ -34,41 +36,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// egui 默认字体只覆盖拉丁字符；这里加载 Windows 自带中文字体，避免界面文案显示成方框/乱码。
+/// PR7-05：保留原入口名，内部扩展为三字族注册并统一应用设计令牌样式。
 /// 只读取系统字体文件，不打包第三方字体，也不上传任何客户数据。
 fn install_chinese_font(ctx: &egui::Context) {
-    const CJK_FONT_CANDIDATES: [&str; 4] = [
-        "C:/Windows/Fonts/Deng.ttf",
-        "C:/Windows/Fonts/simhei.ttf",
-        "C:/Windows/Fonts/simsunb.ttf",
-        "C:/Windows/Fonts/NotoSansSC-VF.ttf",
-    ];
-
-    for path in CJK_FONT_CANDIDATES {
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(_) => continue,
-        };
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert(
-            "euvlab_cjk".to_owned(),
-            egui::FontData::from_owned(bytes).into(),
-        );
-        fonts
-            .families
-            .entry(egui::FontFamily::Proportional)
-            .or_default()
-            .insert(0, "euvlab_cjk".to_owned());
-        fonts
-            .families
-            .entry(egui::FontFamily::Monospace)
-            .or_default()
-            .insert(0, "euvlab_cjk".to_owned());
-        ctx.set_fonts(fonts);
-        return;
-    }
-
-    eprintln!("未找到 Windows 自带中文字体，界面中文可能显示为方框；可安装微软雅黑/等线后重试。");
+    theme::install_fonts(ctx);
+    theme::apply_style(ctx);
 }
 
 fn main() -> eframe::Result<()> {
@@ -90,10 +62,17 @@ fn main() -> eframe::Result<()> {
 
     let task_queue = kernel.map(TaskQueue::new);
 
+    // PR7-05：首屏即工作台；旧长列表仅可由调试开关显式开启。
+    let show_legacy = std::env::var("EUVLAB_SHOW_LEGACY")
+        .map(|value| value == "1")
+        .unwrap_or(false);
+    let mut workbench = workbench::WorkbenchApp::default();
+    workbench.set_kernel_status(&kernel_status);
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("EUV Lab · 后台任务队列 (PR3-03)")
-            .with_inner_size([720.0, 420.0]),
+            .with_title("EUV 光路工作台 · 教学级 L0")
+            .with_inner_size([1920.0, 1080.0]),
         ..Default::default()
     };
 
@@ -105,6 +84,8 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(EuvLabApp {
                 dll_path,
                 kernel_status,
+                show_legacy,
+                workbench,
                 task_queue,
                 next_job_id: 1,
                 submit_error: None,
@@ -143,6 +124,10 @@ fn main() -> eframe::Result<()> {
 struct EuvLabApp {
     dll_path: PathBuf,
     kernel_status: Result<String, String>,
+    /// 调试开关：默认 false，首屏必须是工作台。
+    show_legacy: bool,
+    /// PR7-05 工作台外壳；作业提交仍复用本文件的 submit_device_view_job。
+    workbench: workbench::WorkbenchApp,
     task_queue: Option<TaskQueue>,
     next_job_id: u64,
     submit_error: Option<String>,
@@ -306,14 +291,34 @@ impl eframe::App for EuvLabApp {
                     self.timeline.load_error =
                         Some("scenario 回放已取消。".to_string());
                 }
-                // PR6-08：device_view 终态只更新设备前视图；无场快照，播放中完成后再提交一帧。
+                // PR6-08/PR7-05：device_view 终态同时更新旧面板与工作台；无场快照。
+                // 播放中完成后按固定步长提交下一帧；暂停时不进入 take_next。
                 WorkerEvent::Completed { id, json } if self.device_view_jobs.remove(&id) => {
                     match parse_device_view_json(&json) {
-                        Ok(data) => self.device_view.set_data(data),
-                        Err(e) => self.device_view.set_error(format!("设备视图结果解析失败：{}", e)),
+                        Ok(data) => {
+                            self.device_view.set_data(data.clone());
+                            self.workbench.set_data(data);
+                        }
+                        Err(e) => {
+                            let message = format!("设备视图结果解析失败：{}", e);
+                            self.device_view.set_error(message.clone());
+                            self.workbench.set_error(message);
+                        }
                     }
-                    // 先让完成帧落地，再按固定步长提交下一帧；暂停时不进入 take_next。
-                    if let Some(next) = self.device_view.take_next_playback() {
+                    // 工作台优先；旧面板播放路径保留，避免破坏既有 device_view 作业语义。
+                    let workbench_waiting = self.workbench.playback.waiting;
+                    let next = self
+                        .workbench
+                        .take_next_playback()
+                        .or_else(|| {
+                            if self.workbench.playback.playing {
+                                None
+                            } else {
+                                self.device_view.take_next_playback()
+                            }
+                        });
+                    if let Some(next) = next {
+                        let from_workbench = workbench_waiting;
                         match submit_device_view_job(
                             &mut self.task_queue,
                             &mut self.next_job_id,
@@ -321,23 +326,63 @@ impl eframe::App for EuvLabApp {
                             &mut self.device_view_jobs,
                             &next,
                         ) {
-                            Ok(()) => self.device_view.note_submitted(),
-                            Err(e) => self.device_view.set_error(format!("播放提交失败：{}", e)),
+                            Ok(()) => {
+                                if from_workbench {
+                                    self.workbench.mark_submitted();
+                                } else {
+                                    self.device_view.note_submitted();
+                                }
+                            }
+                            Err(e) => {
+                                let message = format!("播放提交失败：{}", e);
+                                self.device_view.set_error(message.clone());
+                                self.workbench.set_error(message);
+                            }
                         }
                     }
                 }
                 WorkerEvent::Failed { id, error } if self.device_view_jobs.remove(&id) => {
                     self.device_view.pause();
-                    self.device_view.set_error(format!("device_view 作业失败：{}", error));
+                    self.device_view.set_error(format!("device_view 作业失败：{}", error.clone()));
+                    self.workbench.set_error(format!("device_view 作业失败：{}", error));
                 }
                 WorkerEvent::Cancelled(id) if self.device_view_jobs.remove(&id) => {
                     self.device_view.pause();
                     self.device_view
                         .set_error("device_view 已取消，设备视图数据已清空。".to_string());
+                    self.workbench.set_error("device_view 已取消。".to_string());
                 }
                 _ => {}
             }
         }
+
+        // PR7-05：首屏直接渲染工作台外壳。旧长列表保留在 show_legacy 分支里。
+        if !self.show_legacy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            let action = self.workbench.ui(ctx);
+            if action.any() {
+                let controls = self.workbench.controls.clone();
+                match submit_device_view_job(
+                    &mut self.task_queue,
+                    &mut self.next_job_id,
+                    &mut self.submit_error,
+                    &mut self.device_view_jobs,
+                    &controls,
+                ) {
+                    Ok(()) => {
+                        self.workbench.mark_submitted();
+                        self.device_view.clear_error();
+                    }
+                    Err(e) => {
+                        let message = format!("提交 device_view 失败：{}", e);
+                        self.workbench.set_error(message.clone());
+                        self.device_view.set_error(message);
+                    }
+                }
+            }
+            return;
+        }
+
         // field() 只返回引用；这里克隆一份供本帧 UI 使用，避免与队列可变借用冲突。
         let field_snapshot = self
             .task_queue

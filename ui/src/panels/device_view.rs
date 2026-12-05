@@ -1024,7 +1024,8 @@ mod tests {
         assert!(data.teaching_scale && data.non_engineering_grade);
         assert_eq!(data.components[0].id, "point_source");
         assert_eq!(data.components[0].points.len(), 1);
-        assert_eq!(data.components[0].points[0], XzPoint { x: -220.0, z: 0.0 });
+        // PR7-04 归档已更新为布局 v2：光源锚点 (-176,0)，旧链式 (-220,0) 是有意变更。
+        assert_eq!(data.components[0].points[0], XzPoint { x: -176.0, z: 0.0 });
         let data = parse_device_view_json(SOURCE_DROP_FIXTURE).expect("故障归档必须解析成功");
         assert_eq!(data.fault, "source_power_drop");
         assert_eq!(data.animation.fault, "source_power_drop");
