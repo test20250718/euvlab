@@ -9,6 +9,7 @@ pub mod metrics;
 pub mod params;
 pub mod scenarios;
 pub mod timeline;
+pub mod workbench_canvas;
 
 #[allow(unused_imports)]
 pub use bossung::{

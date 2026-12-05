@@ -319,12 +319,14 @@ impl eframe::App for EuvLabApp {
                         });
                     if let Some(next) = next {
                         let from_workbench = workbench_waiting;
+                        let config = self.workbench.config_value();
                         match submit_device_view_job(
                             &mut self.task_queue,
                             &mut self.next_job_id,
                             &mut self.submit_error,
                             &mut self.device_view_jobs,
                             &next,
+                            Some(&config),
                         ) {
                             Ok(()) => {
                                 if from_workbench {
@@ -362,12 +364,14 @@ impl eframe::App for EuvLabApp {
             let action = self.workbench.ui(ctx);
             if action.any() {
                 let controls = self.workbench.controls.clone();
+                let config = self.workbench.config_value();
                 match submit_device_view_job(
                     &mut self.task_queue,
                     &mut self.next_job_id,
                     &mut self.submit_error,
                     &mut self.device_view_jobs,
                     &controls,
+                    Some(&config),
                 ) {
                     Ok(()) => {
                         self.workbench.mark_submitted();
@@ -839,6 +843,7 @@ impl eframe::App for EuvLabApp {
                         &mut self.submit_error,
                         &mut self.device_view_jobs,
                         &controls,
+                        None,
                     ) {
                         Ok(()) => {
                             self.device_view.note_submitted();
@@ -989,8 +994,9 @@ fn submit_device_view_job(
     submit_error: &mut Option<String>,
     jobs: &mut HashSet<u64>,
     controls: &DeviceViewControls,
+    config: Option<&serde_json::Value>,
 ) -> Result<(), String> {
-    let json = device_view_request_json(controls, None)?;
+    let json = device_view_request_json(controls, config)?;
     let queue = match task_queue {
         Some(queue) => queue,
         None => {

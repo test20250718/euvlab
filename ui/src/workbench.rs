@@ -7,10 +7,12 @@
 #![allow(dead_code)]
 
 use crate::panels::device_view::{
-    fault_index, DeviceViewControls, DeviceViewData, Playback, DEFAULT_STEP_TU,
+    fault_index, DeviceViewControls, DeviceViewData, Pick, Playback, DEFAULT_STEP_TU,
 };
+use crate::panels::workbench_canvas::{CanvasAction, CanvasState};
 use crate::theme;
 use eframe::egui;
+use serde_json::json;
 
 /// 顶栏/底栏按钮产生的动作；真正的 `euv_exec` 由 main.rs 提交。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -149,12 +151,14 @@ pub struct WorkbenchApp {
     /// 顶栏内核状态显示串（版本或可读错误）。
     pub kernel_status: String,
     pub kernel_status_ok: bool,
-    /// PR7-06/07 填充画布与指标；本卡只预留。
+    /// PR7-06 画布数据（保留上一帧用于计算中/错误态）。
     pub device_data: Option<DeviceViewData>,
     pub error: Option<String>,
     pub job_in_flight: bool,
     pub params_dirty: bool,
     pub last_left_content_h: f32,
+    /// PR7-06 画布相机、显示开关与拾取状态；PR7-07 通过 `picked()` 消费。
+    pub canvas: CanvasState,
     // 本地教学参数：DeviceViewControls 没有对应字段，PR7-06 提交 config 时使用。
     pub source_sigma: f64,
     pub source_dose: f64,
@@ -175,6 +179,7 @@ impl Default for WorkbenchApp {
             job_in_flight: false,
             params_dirty: false,
             last_left_content_h: 0.0,
+            canvas: CanvasState::default(),
             source_sigma: 0.70,
             source_dose: 30.0,
             optics_na: 0.33,
@@ -230,18 +235,65 @@ impl WorkbenchApp {
         Some(next)
     }
 
+    /// 统一的播放切换：只有从暂停进入播放且无在途作业时才需要提交首帧。
+    fn toggle_playback(&mut self) -> bool {
+        let playing = self.playback.toggle();
+        playing && !self.playback.waiting && !self.job_in_flight
+    }
+
+    /// PR7-07 通过这里读取拾取回读；IF 标注不进拾取候选。
+    pub fn picked(&self) -> Option<&Pick> {
+        self.canvas.picked()
+    }
+
+    /// 左栏本地参数映射为内核 `device_view` 的 config；只含冻结 schema 的五个已知字段。
+    pub fn config_value(&self) -> serde_json::Value {
+        json!({
+            "source": {
+                "sigma": self.source_sigma,
+                "dose": self.source_dose,
+            },
+            "optics": {
+                "na": self.optics_na,
+                "defocus": self.optics_defocus,
+            },
+            "resist": {
+                "peb": {
+                    "diffusion_nm": self.resist_peb,
+                }
+            }
+        })
+    }
+
     pub fn ui(&mut self, ctx: &egui::Context) -> WorkbenchAction {
         let screen = ctx.screen_rect();
         let layout = theme::layout_for_width(screen.width());
         let regions = regions_for_window(screen.width(), screen.height()).translate(screen.min);
+        let mut action = WorkbenchAction::default();
+
+        // 空格 / R 快捷键：输入框或任一控件聚焦时不抢按键。
+        let focused = ctx.memory(|memory| memory.focused().is_some());
+        let (space, run_key) = ctx.input(|input| {
+            (
+                input.key_pressed(egui::Key::Space),
+                input.key_pressed(egui::Key::R),
+            )
+        });
+        if !focused {
+            if space {
+                action.play_start |= self.toggle_playback();
+            }
+            if run_key && !self.job_in_flight {
+                action.run = true;
+            }
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::C_BG))
             .show(ctx, |ui| {
-                let mut action = WorkbenchAction::default();
                 action.run |= self.draw_top_bar(ui, regions.top, layout);
                 self.draw_left_panel(ui, regions.left, layout);
-                self.draw_canvas(ui, regions);
+                action.run |= self.draw_canvas(ui, regions);
                 self.draw_right_panel(ui, regions.right, layout);
                 action.play_start |= self.draw_bottom_bar(ui, regions.bottom, layout);
                 action
@@ -392,10 +444,7 @@ impl WorkbenchApp {
             .clicked();
         let mut play_start = false;
         if play_clicked {
-            let playing = self.playback.toggle();
-            if playing && !self.playback.waiting && !self.job_in_flight {
-                play_start = true;
-            }
+            play_start = self.toggle_playback();
         }
 
         // 内核状态点：失败变红，运行中变琥珀，就绪为绿色。
@@ -546,7 +595,7 @@ impl WorkbenchApp {
         self.last_left_content_h = ui.cursor().max.y - inner.min.y;
     }
 
-    fn draw_canvas(&mut self, ui: &mut egui::Ui, r: RegionRects) {
+    fn draw_canvas(&mut self, ui: &mut egui::Ui, r: RegionRects) -> bool {
         let painter = ui.painter();
         draw_frame(
             ui,
@@ -555,16 +604,8 @@ impl WorkbenchApp {
             theme::C_BORDER,
             theme::RADIUS_PANEL,
         );
-        painter.rect_filled(
-            r.canvas_header,
-            egui::CornerRadius::ZERO,
-            theme::C_SURFACE,
-        );
-        painter.rect_filled(
-            r.canvas_drawing,
-            egui::CornerRadius::ZERO,
-            theme::C_SURFACE_SUNKEN,
-        );
+        painter.rect_filled(r.canvas_header, egui::CornerRadius::ZERO, theme::C_SURFACE);
+        painter.rect_filled(r.canvas_drawing, egui::CornerRadius::ZERO, theme::C_SURFACE_SUNKEN);
         painter.rect_filled(r.canvas_footer, egui::CornerRadius::ZERO, theme::C_SURFACE);
         painter.line_segment(
             [
@@ -613,28 +654,6 @@ impl WorkbenchApp {
             egui::FontId::new(theme::FONT_BODY, egui::FontFamily::Proportional),
             theme::C_TEXT_MUTED,
         );
-        painter.text(
-            egui::pos2(r.canvas_header.right() - 16.0, hc),
-            egui::Align2::RIGHT_CENTER,
-            "光线 / 标签 / 网格 · 缩放 100%（PR7-06 填充）",
-            egui::FontId::new(theme::FONT_BODY, egui::FontFamily::Proportional),
-            theme::C_TEXT_MUTED,
-        );
-
-        painter.text(
-            r.canvas_drawing.center() - egui::vec2(0.0, 14.0),
-            egui::Align2::CENTER_CENTER,
-            "画布占位：PR7-06/07 填充",
-            bold_font(theme::FONT_HEADING),
-            theme::C_TEXT_SECONDARY,
-        );
-        painter.text(
-            r.canvas_drawing.center() + egui::vec2(0.0, 12.0),
-            egui::Align2::CENTER_CENTER,
-            "10 组件 / IF / 光线 / 交互 · 数值以内核返回为准",
-            egui::FontId::new(theme::FONT_BODY, egui::FontFamily::Proportional),
-            theme::C_TEXT_MUTED,
-        );
 
         for (index, line) in theme::CANVAS_FOOTER_LINES.iter().enumerate() {
             painter.text(
@@ -649,10 +668,43 @@ impl WorkbenchApp {
                 },
             );
         }
+
+        // PR7-06：把绘图区交给独立画布模块；数据/错误/在途状态全部来自工作台状态。
+        let compact = r.canvas.width() < 1100.0;
+        let data = self.device_data.as_ref();
+        let error = self.error.as_deref();
+        let in_flight = self.job_in_flight;
+        let canvas = &mut self.canvas;
+        let controls = &mut self.controls;
+        let action: CanvasAction = canvas.ui(
+            ui,
+            r.canvas_header,
+            r.canvas_drawing,
+            controls,
+            data,
+            error,
+            in_flight,
+            compact,
+        );
+
+        let hint = if compact {
+            "拖拽平移 · Ctrl+滚轮缩放 · 点击回读"
+        } else {
+            "拖拽平移 · Ctrl+滚轮缩放 · 点击光线顶点/命中点回读"
+        };
+        ui.painter().text(
+            egui::pos2(r.canvas_drawing.left() + 10.0, r.canvas_drawing.bottom() - 8.0),
+            egui::Align2::LEFT_CENTER,
+            hint,
+            egui::FontId::new(theme::FONT_BODY, egui::FontFamily::Proportional),
+            theme::C_TEXT_MUTED,
+        );
+        action.run
     }
 
     fn draw_right_panel(&mut self, ui: &mut egui::Ui, rect: egui::Rect, t: theme::LayoutTokens) {
         draw_frame(ui, rect, theme::C_SURFACE, theme::C_BORDER, theme::RADIUS_PANEL);
+        let picked = self.picked().cloned();
         let inner = rect.expand(-t.panel_pad);
         let mut ui = child_ui(ui, inner, egui::Layout::top_down(egui::Align::LEFT));
         ui.label(bold_text("实时指标", theme::FONT_TITLE, theme::C_TEXT));
@@ -691,15 +743,52 @@ impl WorkbenchApp {
             ui.add_space(t.card_gap);
         }
         ui.label(
-            egui::RichText::new("右栏占位：PR7-06/07 填充")
+            egui::RichText::new("详细指标由 PR7-07 补全；数值以内核返回为准")
                 .size(theme::FONT_BODY)
                 .color(theme::C_TEXT_MUTED),
         );
-        ui.label(
-            egui::RichText::new("数值以内核返回为准")
-                .size(theme::FONT_BODY)
-                .color(theme::C_TEXT_MUTED),
-        );
+        ui.add_space(t.card_gap);
+        ui.label(bold_text("选中回读", theme::FONT_TITLE, theme::C_TEXT));
+        match picked {
+            Some(pick) => {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "ray #{} · {}",
+                        pick.ray_id, pick.component
+                    ))
+                    .size(theme::FONT_BODY)
+                    .color(theme::C_PRIMARY),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "x {:.2} du · z {:.2} du",
+                        pick.x, pick.z
+                    ))
+                    .size(theme::FONT_BODY)
+                    .color(theme::C_TEXT_SECONDARY),
+                );
+                ui.label(
+                    egui::RichText::new(format!("intensity {:.4}", pick.intensity))
+                        .size(theme::FONT_BODY)
+                        .color(theme::C_TEXT_SECONDARY),
+                );
+                if ui.button("清除").clicked() {
+                    self.canvas.clear_picked();
+                }
+            }
+            None => {
+                ui.label(
+                    egui::RichText::new("点击光线顶点或命中点")
+                        .size(theme::FONT_BODY)
+                        .color(theme::C_TEXT_MUTED),
+                );
+                ui.label(
+                    egui::RichText::new("读取 ray_id / component / 坐标 / 强度")
+                        .size(theme::FONT_BODY)
+                        .color(theme::C_TEXT_MUTED),
+                );
+            }
+        }
     }
 
     fn draw_bottom_bar(
@@ -723,10 +812,7 @@ impl WorkbenchApp {
             )
             .clicked()
         {
-            let playing = self.playback.toggle();
-            if playing && !self.playback.waiting && !self.job_in_flight {
-                play_start = true;
-            }
+            play_start = self.toggle_playback();
         }
         ui.add_space(t.gap);
         let before = self.controls.time_tu;
@@ -946,5 +1032,32 @@ mod tests {
         assert!(app.device_data.is_some());
         assert!(app.error.is_some());
         assert!(!app.playback.playing);
+    }
+
+    #[test]
+    fn workbench_local_params_are_submitted_as_kernel_config() {
+        let mut app = WorkbenchApp::default();
+        app.source_sigma = 0.42;
+        app.source_dose = 55.0;
+        app.optics_na = 0.41;
+        app.optics_defocus = -12.5;
+        app.resist_peb = 7.5;
+        let config = app.config_value();
+        assert_eq!(config["source"]["sigma"], 0.42);
+        assert_eq!(config["source"]["dose"], 55.0);
+        assert_eq!(config["optics"]["na"], 0.41);
+        assert_eq!(config["optics"]["defocus"], -12.5);
+        assert_eq!(config["resist"]["peb"]["diffusion_nm"], 7.5);
+        let request = device_view_request_json(&app.controls, Some(&config)).unwrap();
+        let document: serde_json::Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(document["config"]["source"]["sigma"], 0.42);
+    }
+
+    #[test]
+    fn picked_readback_starts_empty_and_clears() {
+        let mut app = WorkbenchApp::default();
+        assert!(app.picked().is_none());
+        app.canvas.clear_picked();
+        assert!(app.picked().is_none());
     }
 }

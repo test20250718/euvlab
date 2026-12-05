@@ -71,3 +71,33 @@
 
 - 本卡新增 13 项 Rust 单测（theme 5 项 + workbench 8 项）；全套 `cargo test -- --skip acceptance_pr3_full_loop` 为 **91 passed / 0 failed / 1 filtered**，`cargo build` 成功，未新增依赖。
 - 执行中发现既有基线冲突：PR7-04 已把归档更新到 v2 光源锚点 `(-176,0)`，但 `panels/device_view.rs` 的单测仍断言旧链式 `(-220,0)`。仅修正该测试断言以匹配 v2 归档，**未改绘图逻辑**，在此如实登记。
+
+## 7. PR7-06 画布绘制 v2 与交互
+
+### 7.1 实现选择
+
+- **choice = 新模块**：`ui/src/panels/workbench_canvas.rs` 负责画布绘制/交互/三态，`ui/src/workbench.rs` 的 `draw_canvas` 只保留外壳背景、画布头左侧标题、固定页脚三行，并把绘图区委托给 `CanvasState::ui`。
+- 保留 `panels/device_view.rs` 的强类型解析 `parse_device_view_json` / `DeviceViewData`、拾取 `pick_nearest`、缩放 `clamp_scale` 与坐标变换 `world_to_screen` 基础设施；旧长列表面板只在 `EUVLAB_SHOW_LEGACY=1` 时使用，不再是首屏画布。
+- 全部组件锚点从 `components[].points` 读取，不在 UI 侧硬编码设计稿坐标；IF 从 `mapping.if_x_du/if_z_du` 读取，缺失时按契约默认 `(-70,0)`，不参与拾取、不计入 10 个组件。
+
+### 7.2 绘制内容
+
+- 10 组件：15 点椭圆收集镜折线 + 背面短刻线 + 中心孔光圈；水平掩模（6px 紫线 + 吸收齿，齿位取 `mask_absorbed` 光线真实落点）；水平晶圆（浅绿胶层 + 衬底刻线）；闭合平台框（6% 填充 + 四角括号）；照明镜/M1/M2（背面刻线，照明额外 7 条 facet）；点光源（琥珀点 + 两圈同心环，亮度随 `intensity_factor`）；锡滴流（虚线 + 液滴 + 当前液滴环）；驱动激光（沿内核 `points`，在收集镜孔后绘制以表达穿孔）。
+- 光线：主体 `C_BEAM` 1.5px，`alpha = (0.27 + 0.42 × intensity) × animation.intensity_factor`；末端 28% 按世界弧长截取，命中绿 / 吸收红，alpha 同样乘 `intensity_factor`；`missed` 整条灰虚线；命中点琥珀点，吸收点红 ×。故障折扣没有硬编码 `×0.42/×0.62`，仅使用单条光线强度→alpha 的形状系数。
+- 平台失同步：平台/晶圆按 `animation.stage_offset_x_du` 平移，标称位置画灰色虚线幽灵，胶囊标注 `平台偏移 {:+.2} du`（带符号、取内核实际值，如 `+1.85 du`）。
+- 坐标纸：竖线每 50 du / 横线每 20 du，100/40 du 加深；刻度数字 10px mono；右下角按当前 scale 画 `50 du` 比例尺；`x=95` 光轴虚线；缩放/平移不改变 du 语义。
+- 标签：20px 近黑胶囊 + 12px 中文 + 组件色圆点 + 1px 引线；1366 档按 `掩模 > 光源/收集镜 > 照明/晶圆 > POB > 平台/激光 > 锡滴` 优先级做碰撞隐藏，隐藏仅不画文字，拾取候选不受影响。
+- 画布头：光线/标签/网格三个开关 + `− / 百分比 / + / 适应` 缩放组；1920 显示双色图例，1366 隐藏图例（由右栏承担）。
+
+### 7.3 交互与三态
+
+- 相机：`screen_x = cx + (x−mx)·s`、`screen_y = cy − (z−mz)·s`，z 越大越靠上；fit 窗口 `x[-292,212]/z[-86,98]`（仅给标签留余量）；缩放 clamp `[0.25,8]`，Ctrl+滚轮以指针为锚，普通滚轮不缩放；拖拽平移，双击/“适应”复位。
+- 拾取：点击 6px 内最近光线顶点/命中点，`Pick { ray_id, component, x, z, intensity }` 存在 `WorkbenchApp.canvas`，经 `WorkbenchApp::picked()` 供 PR7-07 右栏回读；右栏已给出最小可读回读与“清除”；Esc 清除。IF 菱形不进候选。
+- 快捷键：空格播放/暂停、R 运行一次，均用 `input.key_pressed`；任一控件/输入框聚焦时不触发，避免打字误提交。播放完成事件按 `DEFAULT_STEP_TU=0.25` 推进，复用 `submit_device_view_job` 的单 worker 路径；工作台本地参数经 `config_value()` 映射为内核 `source.*/optics.*/resist.peb.diffusion_nm` 字段后随请求提交。
+- 三态：空态保留坐标纸并显示“尚未运行 / 点『运行』生成光路”；计算中保留上帧 + 顶部 2px 往返进度条 + “正在重算光路…”；错误态顶部 36px 错误条 `device_view 失败：<可读原因>` + “重试”，保留上帧并在右上角标“旧结果”。页脚三行原文固定可见且不被缩放/滚动影响。
+
+### 7.4 验证
+
+- 新增 `panels/workbench_canvas.rs` 单测 13 项：z 方向不翻转、x 不翻转、缩放 clamp、6px 拾取、IF 从 mapping 读取、末端 28% 弧长、对抗样例（见下）、带符号偏移文案、1366 碰撞隐藏、页脚红线原文、错误前缀去重、进度条围栏、归档 10 组件/8 点光线；另在工作台补 2 项（config 映射、回读状态）。
+- **对抗样例**：构造 `animation.intensity_factor=0.5` 与 `animation.stage_offset_x_du=1.85`，直接断言 `ray_body_alpha` / `ray_tail_alpha` 的乘子为 0.5、`stage_offset_text` 为 `平台偏移 +1.85 du` 且不含 `12.0`、几何平移 `55 → 56.85`。界面不会写着 `+12.0 du` 而数据是 `1.85`。
+- 带真实 DLL 的完整轮次：`EUV_DLL_PATH=E:/my-works/euvlab/build_manual/euv.dll`，`CARGO_TARGET_DIR` 指向系统临时目录；C ABI / `device_view` 字段语义 / 组件 id / 故障枚举均未改，未新增 Rust 依赖，未提交 git。
