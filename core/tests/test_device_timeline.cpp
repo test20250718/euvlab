@@ -50,8 +50,14 @@ bool build_base(EuvDeviceLayout* layout, EuvDeviceTraceResult* trace) {
         ++g_failures;
         return false;
     }
+    // PR7-03：v2 拱形布局下的默认追迹必须真的产生命中，故障强度差才有意义。
     if (!euv_device_trace_rays(*layout, 21.0, nullptr, trace, &error)) {
         std::printf("FAIL build trace: %s\n", error.c_str());
+        ++g_failures;
+        return false;
+    }
+    if (trace->hits.empty()) {
+        std::printf("FAIL build trace: v2 默认追迹没有 wafer 命中\n");
         ++g_failures;
         return false;
     }
@@ -196,6 +202,37 @@ double stage_x(const EuvDeviceLayout& layout) {
     return stage == nullptr || stage->points.empty()
                ? std::numeric_limits<double>::quiet_NaN()
                : stage->points.front().x;
+}
+
+// PR7-03：故障联动断言必须建立在 v2 追迹的真实输出上。默认配置的
+// wafer_hit / mask_absorbed / missed 三类分布见 docs/device/ray_trace_v2.md。
+void test_v2_base_trace() {
+    EuvDeviceLayout base_layout;
+    EuvDeviceTraceResult base_trace;
+    CHECK(build_base(&base_layout, &base_trace));
+    int wafer = 0;
+    int absorbed = 0;
+    int missed = 0;
+    for (const EuvDeviceRay& ray : base_trace.rays) {
+        if (ray.terminated_reason == "wafer_hit") {
+            ++wafer;
+        } else if (ray.terminated_reason == "mask_absorbed") {
+            ++absorbed;
+        } else if (ray.terminated_reason == "missed") {
+            ++missed;
+        }
+        if (ray.points.size() >= 3u) {
+            CHECK(near(ray.points[2u].x, -70.0, 1.0e-12));
+            CHECK(near(ray.points[2u].z, 0.0, 1.0e-12));
+        }
+    }
+    CHECK(wafer > 0);
+    CHECK(absorbed > 0);
+    CHECK(missed > 0);
+    CHECK(static_cast<int>(base_trace.hits.size()) == wafer);
+    for (const EuvDeviceHit& hit : base_trace.hits) {
+        CHECK(near(hit.point.z, -63.0, 1.0e-6));  // v2 水平晶圆
+    }
 }
 
 void test_validation() {
@@ -665,6 +702,7 @@ void test_extreme_boundaries() {
 }  // namespace
 
 int main() {
+    test_v2_base_trace();
     test_validation();
     test_fault_enumeration();
     test_none_passthrough();

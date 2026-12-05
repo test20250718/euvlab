@@ -5,42 +5,67 @@
 #include <utility>
 
 /*
- * PR6-03：自研 XZ 前视图教学布局。教学级 L0 / 非工程级。
+ * PR7-02：教学布局 v2（拱形剖面，教学级 L0 / 非工程级）。
  *
- * 所有锚点与镜面长度均为内部固定教学常量；配置只映射角度/亮度/宽度提示/
- * wafer-stage 的 Z 偏移与 peb 元数据，不作为真实机台尺寸输入。
+ * 所有锚点与镜面长度均为内部固定教学常量；配置只映射发射半角 / 教学相对亮度 /
+ * 投影宽度提示 / wafer-stage 的 Z 偏移与 peb 元数据，不作为真实机台尺寸输入。
+ * 布局锚点见 docs/device/layout_v2.md；复用 DeviceGeometry 的向量与反射函数，
+ * 不重造几何基础。中心孔 (-213,0) 仅为 UI 标注，不额外增减折线点数、
+ * 不单独作为求交实体；θ=180° 的弧顶点仍是 15 点折线中的一点。
  */
 
 namespace {
 
-// 固定教学锚点，单位 du；不随配置变化。
-constexpr double kSourceX = -220.0;
+// 固定教学锚点，单位 du；PR7-02 v2 拱形布局，不随配置变化。
+constexpr double kSourceX = -176.0;
 constexpr double kSourceZ = 0.0;
-constexpr double kCollectorX = -150.0;
-constexpr double kCollectorZ = 0.0;
-constexpr double kIlluminationX = -60.0;
-constexpr double kIlluminationZ = 60.0;
-constexpr double kMaskX = 60.0;
-constexpr double kMaskZ = 80.0;
-constexpr double kProjectionMirror1X = 150.0;
-constexpr double kProjectionMirror1Z = 20.0;
-constexpr double kProjectionMirror2X = 200.0;
-constexpr double kProjectionMirror2Z = -20.0;
-constexpr double kWaferX = 250.0;
-constexpr double kWaferZ = -40.0;
-
-constexpr double kDropletTopZ = 80.0;
-constexpr double kDropletBottomZ = -80.0;
+constexpr double kDropletTopZ = 70.0;
+constexpr double kDropletBottomZ = -40.0;
 constexpr double kLaserStartX = -280.0;
-constexpr double kLaserStartZ = -50.0;
+constexpr double kLaserStartZ = 0.0;
 
-// 镜面/掩模/晶圆的固定教学线段长度（du）；不绑定物理尺寸。
-constexpr double kMirrorLengthDu = 60.0;
-constexpr double kMaskLengthDu = 60.0;
-constexpr double kWaferLengthDu = 40.0;
-constexpr double kStageHalfWidthDu = 18.0;
-constexpr double kStageHalfHeightDu = 32.0;
-constexpr double kStageCenterOffsetZ = -15.0;
+// 椭圆收集镜：中心 (-123,0)，rx=90、rz=72.7，θ 145°..215° 共 15 点（步长 5°）。
+// 凹面朝 +x；光源 (-176,0) 靠近左焦点，IF (-70,0) 靠近右焦点。
+constexpr double kCollectorCenterX = -123.0;
+constexpr double kCollectorCenterZ = 0.0;
+constexpr double kCollectorRx = 90.0;
+constexpr double kCollectorRz = 72.7;
+constexpr int kCollectorPointCount = 15;
+constexpr double kCollectorThetaStartDeg = 145.0;
+constexpr double kCollectorThetaStepDeg = 5.0;
+
+// IF 只作为追迹 waypoint / 画布标注，不进入 components[]。
+constexpr double kIfX = -70.0;
+constexpr double kIfZ = 0.0;
+
+// 反射镜中心与线段长度（du）：长度取视觉锚点的教学近似，
+// 端点由 make_reflective_segment() 按入射/出射参考方向推导。
+constexpr double kIlluminationX = 10.0;
+constexpr double kIlluminationZ = 44.0;
+constexpr double kIlluminationLengthDu = 32.0;
+
+constexpr double kMaskCenterX = 95.0;
+constexpr double kMaskCenterZ = 74.0;
+constexpr double kMaskStartX = 45.0;
+constexpr double kMaskEndX = 145.0;
+constexpr double kMaskZ = 74.0;
+
+constexpr double kProjectionMirror1X = 128.0;
+constexpr double kProjectionMirror1Z = 32.0;
+constexpr double kProjectionMirror1LengthDu = 22.0;
+
+constexpr double kProjectionMirror2X = 72.0;
+constexpr double kProjectionMirror2Z = -8.0;
+constexpr double kProjectionMirror2LengthDu = 22.0;
+
+constexpr double kWaferStartX = 55.0;
+constexpr double kWaferEndX = 135.0;
+constexpr double kWaferZ = -63.0;
+
+constexpr double kStageLeftX = 45.0;
+constexpr double kStageRightX = 145.0;
+constexpr double kStageBottomZ = -80.0;
+constexpr double kStageTopZ = -68.0;
 
 // 映射公式均来自教学假设，不是物理模型。
 constexpr double kAngleBaseDeg = 8.0;
@@ -129,15 +154,18 @@ bool read_params(const nlohmann::json* config,
     bool bad_container = false;
     const nlohmann::json* source_node = find_member(*config, "source");
     if (source_node != nullptr && !source_node->is_object()) {
-        bad_container = fail(&path_error, "字段 source 必须是 JSON 对象");
+        fail(&path_error, "字段 source 必须是 JSON 对象");
+        bad_container = true;
     }
     const nlohmann::json* optics_node = find_member(*config, "optics");
     if (!bad_container && optics_node != nullptr && !optics_node->is_object()) {
-        bad_container = fail(&path_error, "字段 optics 必须是 JSON 对象");
+        fail(&path_error, "字段 optics 必须是 JSON 对象");
+        bad_container = true;
     }
     const nlohmann::json* resist_node = find_member(*config, "resist");
     if (!bad_container && resist_node != nullptr && !resist_node->is_object()) {
-        bad_container = fail(&path_error, "字段 resist 必须是 JSON 对象");
+        fail(&path_error, "字段 resist 必须是 JSON 对象");
+        bad_container = true;
     }
     if (bad_container) {
         return fail(error, path_error);
@@ -193,7 +221,6 @@ EuvDeviceComponent make_component(const std::string& id,
 
 // 用反射几何生成可反射线段：n ∝ d_in - d_out，线段垂直于 n。
 // 复用 DeviceGeometry 的向量函数与 euv_device_reflect，并验证反射方向一致。
-// mask 也是反射式元件，只是 JSON kind 不同，因此用同一构造函数生成。
 bool make_reflective_segment(EuvDeviceVec2 center,
                              EuvDeviceVec2 incoming_reference,
                              EuvDeviceVec2 outgoing_reference,
@@ -235,17 +262,35 @@ bool make_reflective_segment(EuvDeviceVec2 center,
     return true;
 }
 
-bool make_mirror(EuvDeviceVec2 center,
-                 EuvDeviceVec2 incoming_reference,
-                 EuvDeviceVec2 outgoing_reference,
-                 const char* id,
-                 const char* label,
-                 std::vector<EuvDeviceComponent>* components,
-                 std::string* error) {
-    return make_reflective_segment(center, incoming_reference,
-                                   outgoing_reference, id,
-                                   EuvDeviceComponentKind::MirrorPolyline,
-                                   kMirrorLengthDu, label, components, error);
+// θ=145°..215° 等分 15 点的椭圆弧顶点；中心孔不额外增减点数。
+std::vector<EuvDeviceVec2> make_collector_arc() {
+    std::vector<EuvDeviceVec2> points;
+    points.reserve(static_cast<std::size_t>(kCollectorPointCount));
+    const double pi = std::acos(-1.0);
+    for (int i = 0; i < kCollectorPointCount; ++i) {
+        const double theta_deg =
+            kCollectorThetaStartDeg + kCollectorThetaStepDeg * i;
+        const double theta = theta_deg * pi / 180.0;
+        double x = kCollectorCenterX + kCollectorRx * std::cos(theta);
+        double z = kCollectorCenterZ + kCollectorRz * std::sin(theta);
+        // 顶点 θ=180° 按锚点契约精确落在 (-213,0)，消除 sin(π) 的浮点尾数。
+        if (std::fabs(z) < 1.0e-9) {
+            z = 0.0;
+        }
+        points.push_back(EuvDeviceVec2{x, z});
+    }
+    return points;
+}
+
+// 由椭圆参数推导两焦点，供 mapping.collector_foci_du 只读元数据使用。
+std::vector<EuvDeviceVec2> collector_foci() {
+    const double c = std::sqrt(kCollectorRx * kCollectorRx -
+                               kCollectorRz * kCollectorRz);
+    std::vector<EuvDeviceVec2> foci;
+    foci.reserve(2u);
+    foci.push_back(EuvDeviceVec2{kCollectorCenterX - c, kCollectorCenterZ});
+    foci.push_back(EuvDeviceVec2{kCollectorCenterX + c, kCollectorCenterZ});
+    return foci;
 }
 
 void add_segment_component(const std::string& id,
@@ -310,14 +355,15 @@ bool euv_device_build_layout(const nlohmann::json* config,
     built.projection_spread_du =
         kSpreadBaseDu + kSpreadNaSpanDu * (kNaUpper - params.na);
 
-    // 教学假设：defocus_nm -> wafer/stage 的 Z 偏移（du）；不改锚点的 X。
+    // 教学假设：defocus_nm -> wafer/stage 的 Z 偏移（du）；不改锚点的 X，
+    // 也不改任何镜面（含投影镜）的锚点。
     const double defocus_offset_du = kDefocusDuPerNm * params.defocus_nm;
 
     std::vector<EuvDeviceComponent> components;
     components.reserve(10u);
     components.push_back(make_component(
         "point_source", EuvDeviceComponentKind::PointSource,
-        {EuvDeviceVec2{kSourceX, kSourceZ}}, "EUV 光源（教学示意）"));
+        {built.source}, "EUV 光源（教学示意）"));
     add_segment_component(
         "droplet_stream", EuvDeviceComponentKind::DropletStream,
         EuvDeviceVec2{kSourceX, kDropletTopZ},
@@ -328,63 +374,62 @@ bool euv_device_build_layout(const nlohmann::json* config,
         EuvDeviceVec2{kLaserStartX, kLaserStartZ}, built.source,
         "入射激光（教学示意）", &components);
 
-    if (!make_mirror(EuvDeviceVec2{kCollectorX, kCollectorZ}, built.source,
-                     EuvDeviceVec2{kIlluminationX, kIlluminationZ},
-                     "collector_mirror", "收集镜（教学折线）", &components,
-                     error)) {
-        return false;
-    }
-    if (!make_mirror(EuvDeviceVec2{kIlluminationX, kIlluminationZ},
-                     EuvDeviceVec2{kCollectorX, kCollectorZ},
-                     EuvDeviceVec2{kMaskX, kMaskZ}, "illumination_mirror",
-                     "照明镜（教学折线）", &components, error)) {
-        return false;
-    }
+    // 椭圆收集镜：15 点折线；中心孔仅 UI 标注，不参与求交实体构造。
+    components.push_back(make_component(
+        "collector_mirror", EuvDeviceComponentKind::MirrorPolyline,
+        make_collector_arc(), "椭圆收集镜（教学弧）"));
 
-    // 掩模是反射式元件：按照明镜→掩模→投影镜 1 的入射/出射方向构造线段，
-    // 否则中心光线会被固定竖直掩模弹回照明侧，后续光路无法成立。
+    // IF 是 waypoint，不是组件；只作照明镜的入射参考方向。
     if (!make_reflective_segment(
-            EuvDeviceVec2{kMaskX, kMaskZ},
             EuvDeviceVec2{kIlluminationX, kIlluminationZ},
-            EuvDeviceVec2{kProjectionMirror1X, kProjectionMirror1Z},
-            "mask", EuvDeviceComponentKind::MaskSegment, kMaskLengthDu,
-            "掩模（教学示意）", &components, error)) {
+            EuvDeviceVec2{kIfX, kIfZ},
+            EuvDeviceVec2{kMaskCenterX, kMaskCenterZ},
+            "illumination_mirror", EuvDeviceComponentKind::MirrorPolyline,
+            kIlluminationLengthDu, "照明镜（教学折线）", &components, error)) {
         return false;
     }
 
-    if (!make_mirror(
+    // 掩模是水平反射线段：与斜入射严格反射不自洽，属设计稿已知的
+    // 6° 教学放大；PR7-03 用放宽的引导角处理，本卡只保证线段几何正确。
+    add_segment_component(
+        "mask", EuvDeviceComponentKind::MaskSegment,
+        EuvDeviceVec2{kMaskStartX, kMaskZ},
+        EuvDeviceVec2{kMaskEndX, kMaskZ}, "掩模（教学示意）", &components);
+
+    if (!make_reflective_segment(
             EuvDeviceVec2{kProjectionMirror1X, kProjectionMirror1Z},
-            EuvDeviceVec2{kMaskX, kMaskZ},
+            EuvDeviceVec2{kMaskCenterX, kMaskCenterZ},
             EuvDeviceVec2{kProjectionMirror2X, kProjectionMirror2Z},
-            "projection_mirror_1", "投影镜 1（教学折线）", &components, error)) {
+            "projection_mirror_1", EuvDeviceComponentKind::MirrorPolyline,
+            kProjectionMirror1LengthDu, "投影镜 1（教学折线）", &components,
+            error)) {
         return false;
     }
-    // 出射参考点固定为无 defocus 的晶圆锚点：失焦只平移 wafer/stage 的 Z，
+    // M2 出射参考固定为无 defocus 的晶圆中心：失焦只平移 wafer/stage 的 Z，
     // 不改镜面锚点；投影宽度提示只由 projection_spread_du 表达。
-    if (!make_mirror(EuvDeviceVec2{kProjectionMirror2X, kProjectionMirror2Z},
-                     EuvDeviceVec2{kProjectionMirror1X, kProjectionMirror1Z},
-                     EuvDeviceVec2{kWaferX, kWaferZ}, "projection_mirror_2",
-                     "投影镜 2（教学折线）", &components, error)) {
+    if (!make_reflective_segment(
+            EuvDeviceVec2{kProjectionMirror2X, kProjectionMirror2Z},
+            EuvDeviceVec2{kProjectionMirror1X, kProjectionMirror1Z},
+            EuvDeviceVec2{(kWaferStartX + kWaferEndX) / 2.0, kWaferZ},
+            "projection_mirror_2", EuvDeviceComponentKind::MirrorPolyline,
+            kProjectionMirror2LengthDu, "投影镜 2（教学折线）", &components,
+            error)) {
         return false;
     }
 
     const double wafer_z = kWaferZ + defocus_offset_du;
     add_segment_component(
         "wafer", EuvDeviceComponentKind::WaferSegment,
-        EuvDeviceVec2{kWaferX, wafer_z - kWaferLengthDu / 2.0},
-        EuvDeviceVec2{kWaferX, wafer_z + kWaferLengthDu / 2.0},
+        EuvDeviceVec2{kWaferStartX, wafer_z},
+        EuvDeviceVec2{kWaferEndX, wafer_z},
         "晶圆胶层（教学示意）", &components);
-
-    const double stage_center_z = wafer_z + kStageCenterOffsetZ;
-    const double left = kWaferX - kStageHalfWidthDu;
-    const double right = kWaferX + kStageHalfWidthDu;
-    const double bottom = stage_center_z - kStageHalfHeightDu;
-    const double top = stage_center_z + kStageHalfHeightDu;
     components.push_back(make_component(
         "stage", EuvDeviceComponentKind::Stage,
-        {EuvDeviceVec2{left, bottom}, EuvDeviceVec2{right, bottom},
-         EuvDeviceVec2{right, top}, EuvDeviceVec2{left, top},
-         EuvDeviceVec2{left, bottom}},
+        {EuvDeviceVec2{kStageLeftX, kStageBottomZ + defocus_offset_du},
+         EuvDeviceVec2{kStageRightX, kStageBottomZ + defocus_offset_du},
+         EuvDeviceVec2{kStageRightX, kStageTopZ + defocus_offset_du},
+         EuvDeviceVec2{kStageLeftX, kStageTopZ + defocus_offset_du},
+         EuvDeviceVec2{kStageLeftX, kStageBottomZ + defocus_offset_du}},
         "平台示意框（教学示意）"));
 
     built.components = std::move(components);
@@ -415,6 +460,14 @@ std::string euv_device_layout_to_json(const EuvDeviceLayout& layout) {
     mapping["defocus_offset_du"] =
         kDefocusDuPerNm * layout.params.defocus_nm;
     mapping["peb_diffusion_nm"] = layout.params.peb_diffusion_nm;
+    // PR7-02 只读元数据：IF waypoint 与椭圆焦点，均为教学假设推导。
+    mapping["if_x_du"] = kIfX;
+    mapping["if_z_du"] = kIfZ;
+    nlohmann::json foci = nlohmann::json::array();
+    for (const EuvDeviceVec2& focus : collector_foci()) {
+        foci.push_back(point_to_json(focus));
+    }
+    mapping["collector_foci_du"] = std::move(foci);
     mapping["source"] = kAssumptionSource;
     mapping["fidelity_level"] = kFidelityLevel;
     root["mapping"] = std::move(mapping);
