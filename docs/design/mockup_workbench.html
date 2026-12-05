@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EUV 光路工作台 — 布局方向示意</title>
+<style>
+  :root {
+    --background: #0e1117;
+    --card: #171c24;
+    --muted: #1c222c;
+    --secondary: #2a3441;
+    --foreground: #e6edf3;
+    --card-foreground: #e6edf3;
+    --muted-foreground: #8b98a8;
+    --border: #2b3440;
+    --status-info: #58a6ff;
+    --status-info-surface: #12243b;
+    --viz-series-1: #58a6ff;
+    --viz-series-6: #e3a34a;
+    --viz-series-9: #6e7c8c;
+    --font-sans: "Microsoft YaHei", "DengXian", sans-serif;
+    --border-radius-md: 8px;
+    --border-radius-lg: 12px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .note {
+    background: var(--status-info-surface);
+    color: var(--status-info);
+    border: 0.5px solid var(--border);
+    border-radius: var(--border-radius-md);
+    padding: 10px 14px;
+    margin: 0 auto 16px;
+    max-width: 1280px;
+  }
+  .workbench {
+    max-width: 1280px;
+    margin: 0 auto;
+    border: 0.5px solid var(--border);
+    border-radius: var(--border-radius-lg);
+    overflow: hidden;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border-bottom: 0.5px solid var(--border);
+    background: var(--muted);
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: 190px minmax(0, 1fr) 180px;
+  }
+  .left { border-right: 0.5px solid var(--border); padding: 12px; }
+  .center { padding: 10px 12px; }
+  .right { border-left: 0.5px solid var(--border); padding: 12px; }
+  .bottom {
+    border-top: 0.5px solid var(--border);
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .card {
+    background: var(--card);
+    border: 0.5px solid var(--border);
+    border-radius: var(--border-radius-md);
+    padding: 10px;
+    margin-bottom: 8px;
+  }
+  .metric {
+    background: var(--muted);
+    border-radius: var(--border-radius-md);
+    padding: 10px;
+    margin-bottom: 8px;
+  }
+  .label { font-size: 12px; color: var(--muted-foreground); margin: 0; }
+  .value { font-size: 24px; font-weight: 500; margin: 2px 0 0; }
+  .section-title { font-size: 13px; font-weight: 500; margin: 0 0 10px; }
+  .dim { color: var(--muted-foreground); }
+  .track { flex: 1; height: 4px; background: var(--secondary); border-radius: 2px; position: relative; }
+  .thumb { position: absolute; left: 38%; top: -3px; width: 10px; height: 10px; border-radius: 50%; background: var(--viz-series-1); }
+  button {
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--foreground);
+    background: transparent;
+    border: 0.5px solid var(--border);
+    border-radius: var(--border-radius-md);
+    padding: 4px 12px;
+    cursor: pointer;
+  }
+  @media (max-width: 1100px) {
+    .grid { grid-template-columns: 150px minmax(0, 1fr) 150px; }
+    .value { font-size: 20px; }
+  }
+</style>
+</head>
+<body>
+  <p class="note">这是信息与布局方向示意，不是最终视觉稿。配色、字体、图标、动效以设计师产出的高保真稿为准。</p>
+  <div class="workbench">
+    <div class="topbar">
+      <span style="font-size:15px;font-weight:500;">EUV 光路工作台</span>
+      <span class="dim" style="font-size:12px;">教学级 L0 · 非工程级</span>
+      <span class="dim" style="font-size:12px;margin-left:auto;">场景：默认光路</span>
+      <button>运行</button>
+      <button>播放</button>
+    </div>
+    <div class="grid">
+      <div class="left">
+        <p class="section-title">参数</p>
+        <div class="card">
+          <p class="label">光源</p>
+          <p style="margin:0;">sigma 0.7 · 30 mJ</p>
+        </div>
+        <div class="card">
+          <p class="label">光学</p>
+          <p style="margin:0;">NA 0.33 · 离焦 0</p>
+        </div>
+        <div class="card">
+          <p class="label">胶</p>
+          <p style="margin:0;">PEB 5 nm</p>
+        </div>
+        <div class="card">
+          <p class="label">采样</p>
+          <p style="margin:0;">21 条 · seed 1</p>
+        </div>
+        <div class="card">
+          <p class="label">故障</p>
+          <p style="margin:0;">none</p>
+        </div>
+      </div>
+      <div class="center">
+        <svg viewBox="0 0 680 290" role="img" style="width:100%;height:auto;display:block;">
+          <title>EUV 设备 XZ 前视光路示意</title>
+          <desc>激光打到锡滴产生极紫外光，经收集镜、照明镜、掩模、两级投影镜到达晶圆。</desc>
+          <g stroke="var(--border)" stroke-width="0.5">
+            <path d="M20 40H660M20 100H660M20 155H660M20 210H660M20 267H660"/>
+            <path d="M91 30V275M174 30V275M281 30V275M423 30V275M530 30V275M589 30V275M648 30V275"/>
+          </g>
+          <line x1="91" y1="43" x2="91" y2="267" stroke="var(--viz-series-9)" stroke-width="2" stroke-dasharray="3 4"/>
+          <line x1="20" y1="225" x2="91" y2="155" stroke="var(--viz-series-6)" stroke-width="2.5"/>
+          <polyline points="91,155 174,155 281,71 423,43 530,127 589,183 648,211" fill="none" stroke="var(--viz-series-1)" stroke-width="2.5" stroke-linejoin="round"/>
+          <g fill="var(--viz-series-1)">
+            <circle cx="174" cy="155" r="3"/><circle cx="281" cy="71" r="3"/><circle cx="423" cy="43" r="3"/>
+            <circle cx="530" cy="127" r="3"/><circle cx="589" cy="183" r="3"/>
+          </g>
+          <g fill="var(--viz-series-6)"><circle cx="648" cy="211" r="4"/><circle cx="648" cy="203" r="3"/><circle cx="648" cy="219" r="3"/></g>
+          <g stroke="var(--viz-series-1)" stroke-width="4" stroke-linecap="round">
+            <line x1="166" y1="147" x2="182" y2="163"/><line x1="273" y1="63" x2="289" y2="79"/>
+            <line x1="415" y1="35" x2="431" y2="51"/><line x1="522" y1="119" x2="538" y2="135"/>
+            <line x1="581" y1="175" x2="597" y2="191"/>
+          </g>
+          <circle cx="91" cy="155" r="6" fill="var(--viz-series-6)"/>
+          <g font-family="var(--font-sans)" font-size="11" fill="var(--muted-foreground)">
+            <text x="60" y="140">激光 / 锡滴</text><text x="150" y="185">收集镜</text><text x="258" y="97">照明镜</text>
+            <text x="400" y="28">掩模</text><text x="508" y="150">投影镜 1</text><text x="566" y="205">投影镜 2</text><text x="625" y="240">晶圆</text>
+          </g>
+          <text x="20" y="285" font-family="var(--font-sans)" font-size="11" fill="var(--muted-foreground)">XZ 前视图 · du 教学单位 · z 向上</text>
+        </svg>
+      </div>
+      <div class="right">
+        <p class="section-title">实时状态</p>
+        <div class="metric">
+          <p class="label">命中率</p>
+          <p class="value">24%</p>
+        </div>
+        <div class="metric">
+          <p class="label">均匀度</p>
+          <p class="value">0.65</p>
+        </div>
+        <div class="metric">
+          <p class="label">强度因子</p>
+          <p class="value">1.00</p>
+        </div>
+        <div class="metric">
+          <p class="label">平台偏移</p>
+          <p class="value">0.0</p>
+        </div>
+        <p class="label" style="margin-top:12px;">拖拽平移 · Ctrl+滚轮缩放</p>
+      </div>
+    </div>
+    <div class="bottom">
+      <span class="dim" style="font-size:12px;">时间 1.25 tu</span>
+      <div class="track"><div class="thumb"></div></div>
+      <span class="dim" style="font-size:12px;">故障：none</span>
+    </div>
+  </div>
+</body>
+</html>
