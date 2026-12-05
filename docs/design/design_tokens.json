@@ -1,0 +1,137 @@
+{
+  "meta": {
+    "name": "EUV 光路工作台 · 视觉设计令牌",
+    "version": "1.0",
+    "date": "2026-12-05",
+    "note": "设计令牌，不是运行时代码。实现侧请落到 egui Style/Visuals 与常量表。颜色为 8 位 HEX；alpha 用 0-1 表示。"
+  },
+  "color": {
+    "bg": "#0B0F14",
+    "surface": "#121821",
+    "surface_alt": "#17202B",
+    "surface_hover": "#1D2835",
+    "surface_sunken": "#0D131A",
+    "border": "#26323F",
+    "border_strong": "#364759",
+    "divider": "#1C2734",
+    "text": "#E7EEF6",
+    "text_secondary": "#A6B4C4",
+    "text_muted": "#7E8FA3",
+    "text_disabled": "#4C5A6B",
+    "primary": "#43C6E6",
+    "primary_hover": "#66D8F1",
+    "primary_pressed": "#2EA8C4",
+    "primary_soft": "#0F2E3A",
+    "on_primary": "#041B22",
+    "focus": "#6FD9F2",
+    "success": "#5ED6A0",
+    "warn": "#F0B24B",
+    "danger": "#FF7A72",
+    "info": "#7FB0FF",
+    "viz_source": "#FFD75E",
+    "viz_droplet": "#86DDFF",
+    "viz_laser": "#FF9A6B",
+    "viz_mirror": "#84ACE4",
+    "viz_mask": "#C49BFF",
+    "viz_wafer": "#9BD3B0",
+    "viz_stage": "#93A2B5",
+    "viz_hit": "#FFE066",
+    "ray_hit": "#67DE93",
+    "ray_missed": "#8A99AC",
+    "ray_absorbed": "#F57C7C",
+    "grid": "#1A2531",
+    "grid_strong": "#243240",
+    "axis": "#6B7C8E"
+  },
+  "font": {
+    "sans": [
+      "Microsoft YaHei UI",
+      "Microsoft YaHei",
+      "Source Han Sans SC",
+      "Noto Sans CJK SC"
+    ],
+    "sans_bold": [
+      "Microsoft YaHei UI Bold",
+      "Microsoft YaHei Bold",
+      "Source Han Sans SC Bold"
+    ],
+    "mono": [
+      "Cascadia Mono",
+      "Consolas",
+      "JetBrains Mono"
+    ],
+    "size": {
+      "micro": 10,
+      "caption": 11,
+      "body": 12,
+      "title": 13,
+      "heading": 16,
+      "metric": 22,
+      "metric_sm": 14
+    },
+    "line_height": {
+      "body": 1.5,
+      "number": 1.2,
+      "title": 1.4
+    },
+    "rule": "中文最小 12px；10/11px 只允许用于拉丁字母、数字、刻度与单位。字重只用 Regular/Bold 两个真实字族，不用合成粗体。"
+  },
+  "space": [
+    2,
+    4,
+    8,
+    12,
+    16,
+    24,
+    32
+  ],
+  "radius": {
+    "xs": 4,
+    "control": 6,
+    "card": 8,
+    "panel": 10,
+    "pill": 999
+  },
+  "stroke": {
+    "border": 1.0,
+    "divider": 1.0,
+    "control": 1.5,
+    "ray": 1.5,
+    "ray_focus": 2.0,
+    "component": 3.0,
+    "component_thin": 1.5,
+    "component_mirror": 3.4,
+    "component_mask": 6.0,
+    "component_wafer": 5.0,
+    "laser": 2.6,
+    "ray_terminal": 1.7
+  },
+  "layout": {
+    "1920x1080": {
+      "m": 12,
+      "top_h": 56,
+      "bottom_h": 56,
+      "gap": 12,
+      "left_w": 272,
+      "right_w": 288,
+      "panel_pad": 16,
+      "row_h": 50,
+      "group_gap": 18,
+      "canvas_header_h": 44,
+      "card_gap": 8
+    },
+    "1366x768": {
+      "m": 10,
+      "top_h": 52,
+      "bottom_h": 52,
+      "gap": 8,
+      "left_w": 208,
+      "right_w": 216,
+      "panel_pad": 12,
+      "row_h": 42,
+      "group_gap": 10,
+      "canvas_header_h": 40,
+      "card_gap": 8
+    }
+  }
+}
