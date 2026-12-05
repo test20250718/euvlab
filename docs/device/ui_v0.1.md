@@ -133,3 +133,48 @@
 - 本卡新增 9 项 Rust 单测：指标格式化、五故障中文映射、三态与错误保留旧帧、回读四字段、150ms 淡入边界、光线去向统计、时间轴范围与步进、运行信息来源、红线/tooltip 文案。
 - **对抗样例**：构造 `animation.intensity_factor=0.5` 与 `animation.stage_offset_x_du=1.85`，断言右栏格式化为 `0.50` + `50%`、`+1.85 du`，且不含 `0.733` / `12.0`；与 PR7-06 画布侧对抗样例同源同值。
 - 带真实 DLL 全套 `cargo test`：114 passed / 0 failed / 0 filtered；未新增依赖，未改构建系统 / 内核 / C ABI / PR7-06 画布绘制核心；未提交 git。
+
+## 9. PR7-08 UI 测试与 fixture 适配
+
+### 9.1 测试清单
+
+| 用例 | 前置 | 覆盖 |
+|---|---|---|
+| `acceptance::device_view_matches_cli_fixture` | 需 `EUV_DLL_PATH` | 真实 DLL `euv_exec` 的 `device_view` 默认帧与 `source_power_drop` 帧，逐字段对齐 v2 归档 |
+| `acceptance::workbench_v2_fixture_drives_displayed_values_and_canvas_geometry` | 无 DLL | v2 归档 → `parse_device_view_json` → `DeviceViewData` → 右栏指标 / 画布关键函数端到端 |
+| `workbench::tests::*` / `panels::workbench_canvas::tests::*` / `panels::device_view::tests::*` | 无 DLL | 两档布局、1366 高度、令牌与红线文案、坐标变换、拾取、IF mapping、三态与指标格式 |
+
+- 真实 DLL fixture 比对：`ok` 与整个 `result` 逐字段比对（顶层字段集合也校验，不新增/缺失）；显式校验 10 个冻结组件 id 顺序、15 点收集镜折线、中心光线 `ray #10` 的 8 个点、IF waypoint（`points[2] = mapping.if_x_du/if_z_du = (-70,0)`）、`metrics`、`animation` 全字段；再用 `parse_device_view_json` 解析 live 与归档，断言两份 `DeviceViewData` 相等，证明 UI 解析路径与 CLI 同源。顶层 `notes` 是 CLI 包装层文字，不属于冻结 `result`，不参与比对（复用 PR7-04 的逐字节一致结论）。
+- 工作台端到端：命中率 `85.7%`、副行 `18 / 21 条`、均匀度 `0.889`、强度因子 `1.00`、平台偏移 `+0.00 du`、锡滴 Z `69.17 du`、激光相位 `0.009`、脉冲 `开`、故障 `无故障`、光线去向 `18/1/2` 全部从归档字段派生；画布侧校验 `if_position` = `(-70,0)`、中心光线 8 点逐点一致、`stage_offset_text` / `offset_point` 使用内核实际偏移、`tail_polyline` 取同一条 8 点光线的 28% 末端、`ray_body_alpha` 随 `intensity_factor` 线性缩放。未改 PR7-06/07 的绘制与指标核心逻辑。
+- 无 DLL 时：`device_view_matches_cli_fixture` 打印 `EUV_DLL_PATH 未设置，跳过 PR7-08 设备前视图 fixture 验收` 并返回；工作台 fixture 与其余单测照常执行。`acceptance_pr3_full_loop` 仍是硬前置，不在无 DLL 轮次冒充通过。
+
+### 9.2 两档布局验证方式
+
+- 1920×1080 与 1366×768 由 `regions_for_window` 的纯函数单测校验：顶栏/左栏/画布/右栏/底栏、画布头与页脚高度均按冻结尺寸断言；`canvas_occupies_required_width_and_height` 同时校验画布宽 ≥60%、高 ≥55%。这是布局计算值验证，不是像素级截图比对。
+- 1366 左栏内容高度：`left_content_estimate(LAYOUT_1366) = 564 px`，小于左栏可用高度 628 px（余量 64 px）；PR7-05 已按设计稿 §3.2 手工测算并记录该值，运行期再由 `WorkbenchApp::last_left_content_h` 记录 egui 实际光标高度。该 564 px 是布局计算值，**不是截图逐像素量测**。
+- 红线文案继续由自动测试兜底：顶栏角标原文、画布页脚三行原文、`contains_forbidden_phrase` 与 tooltip「教学相对值，非功率/反射率」均在单测中断言。
+
+### 9.3 真实 DLL fixture 命令与结果
+
+```bash
+export PATH="$HOME/.cargo/bin:$PATH"
+export EUV_DLL_PATH=E:/my-works/euvlab/build_manual/euv.dll
+export CARGO_TARGET_DIR=/tmp/euvlab_pr78_target   # 系统临时目录，不写仓库 target
+cargo test --manifest-path E:/my-works/euvlab/ui/Cargo.toml --offline
+```
+
+无 DLL 轮次（PR3 硬前置用例按既有规则显式排除）：
+
+```bash
+cargo test --manifest-path E:/my-works/euvlab/ui/Cargo.toml --offline -- --skip acceptance_pr3_full_loop
+```
+
+- 真实 DLL 全量：**115 passed / 0 failed / 0 filtered**（基线 114，本卡新增 1 项）；两份 v2 归档与 live `result` 逐字段一致。
+- 无 DLL + 跳过 PR3：**114 passed / 0 failed / 1 filtered**；PR7-08 fixture 打印跳过并 pass，其他测试不受影响。
+- 未新增 Rust 依赖；未改构建系统、内核源码、C ABI、PR7-06/07 绘制与指标核心；未提交 git。
+
+### 9.4 测试边界
+
+- 本卡**未人工点击 GUI**：交互项由既有 egui 状态机/纯函数单测覆盖，人工点击保留给 PR7-09 的 MANUAL 项。
+- 1366 左栏 564 px 与两档区域尺寸均为布局计算值，非像素级截图比对；字体渲染差异不在本卡断言范围。
+- 只验证 2D XZ 教学数据链路；无 3D、不接真实机台参数、不声明物理精度等级；`du/tu` 是教学单位；故障数值由内核 `animation` 驱动，UI 不自行编造。

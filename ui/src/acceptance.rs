@@ -15,17 +15,29 @@ use crate::export::{
     write_text,
 };
 use crate::ffi::{EuvKernel, FieldSnapshot};
+use crate::panels::device_view::COMPONENT_IDS;
+use crate::panels::workbench_canvas::{
+    if_position, offset_point, ray_body_alpha, stage_offset_text, tail_polyline, RAY_TAIL_FRACTION,
+};
 use crate::panels::{
     parse_device_view_json, parse_metrics_json, parse_scenario_json, parse_sweep_result_json,
     scenario_matches, BossungData, MetricsData, ParamsPanel, Scenario, TimelineView,
 };
 use crate::render::{cd_from_profile, rgba_from_field};
+use crate::workbench::{
+    animation_snapshot, format_signed_du, metric_snapshot, ray_totals, WorkbenchApp, WorkbenchState,
+};
 use serde_json::Value;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const EXPECTED_DLL: &str = "E:/my-works/euvlab/build_manual/euv.dll";
+/// PR7-04 重生成的 v2 归档；UI / CLI / 测试共用同一份基线。
+const DEVICE_VIEW_DEFAULT_FIXTURE: &str =
+    include_str!("../../data/examples/cli_outputs/device_view_default.json");
+const DEVICE_VIEW_SOURCE_DROP_FIXTURE: &str =
+    include_str!("../../data/examples/cli_outputs/device_view_source_drop.json");
 const LOOP_MARKER: &str = "PR3 ACCEPTANCE LOOP";
 const SWEEP_BUDGET: Duration = Duration::from_secs(5);
 const POLL_LIMIT: Duration = Duration::from_millis(100);
@@ -665,58 +677,112 @@ fn timeline_replay_matches_cli_fixture() {
     assert_eq!(view.selected_event, Some(0));
 }
 
-/// PR6-08：真实 CLI 归档与内核 `device_view` 结果的关键字段一致。
-/// 未设置 EUV_DLL_PATH 时打印跳过并返回；不要求 notes 逐字节一致。
-#[test]
-fn device_view_matches_cli_fixture() {
-    let raw = match std::env::var_os("EUV_DLL_PATH") {
-        Some(value) if !value.is_empty() => value,
-        _ => {
-            eprintln!("EUV_DLL_PATH 未设置，跳过 PR6-08 设备前视图 fixture 验收");
-            return;
-        }
-    };
-    const DEFAULT_FIXTURE: &str = include_str!("../../data/examples/cli_outputs/device_view_default.json");
-    const SOURCE_DROP_FIXTURE: &str =
-        include_str!("../../data/examples/cli_outputs/device_view_source_drop.json");
-    let kernel = match EuvKernel::load(&PathBuf::from(raw)) {
-        Ok(kernel) => kernel,
-        Err(e) => panic!("PR6-08 验收失败：加载内核 DLL 失败：{}", e),
-    };
-    let session = match kernel.session() {
-        Ok(session) => session,
-        Err(e) => panic!("PR6-08 验收失败：创建会话失败：{}", e),
-    };
-    let live_json = match session.exec(
-        r#"{"cmd":"device_view","config":{},"time_tu":0.0,"ray_count":21,"seed":1,"fault":"none"}"#,
-    ) {
-        Ok(json) => json,
-        Err(e) => panic!("PR6-08 验收失败：执行 device_view 失败：{}", e),
-    };
-    let archived: Value = serde_json::from_str(DEFAULT_FIXTURE)
-        .unwrap_or_else(|e| panic!("PR6-08 验收失败：CLI 归档不是合法 JSON：{}", e));
-    let live: Value = serde_json::from_str(&live_json)
-        .unwrap_or_else(|e| panic!("PR6-08 验收失败：内核结果不是合法 JSON：{}", e));
-    let archived_result = &archived["result"];
-    let live_result = &live["result"];
+/// PR7-08：把一次真实 `euv_exec` 的 `device_view` 结果与 v2 CLI 归档逐字段比对。
+/// 顶层 `notes` 由 CLI 包装层附加，不属于冻结 `result`，因此只比对 `ok` 与整个 `result`。
+fn assert_device_view_matches_v2_fixture(live_json: &str, archived_json: &str, label: &str) {
+    let live: Value = serde_json::from_str(live_json)
+        .unwrap_or_else(|e| panic!("PR7-08 验收失败：{} 内核结果不是合法 JSON：{}", label, e));
+    let archived: Value = serde_json::from_str(archived_json)
+        .unwrap_or_else(|e| panic!("PR7-08 验收失败：{} CLI 归档不是合法 JSON：{}", label, e));
+    assert_eq!(live["ok"], archived["ok"], "PR7-08 验收失败：{} 的 ok 不一致", label);
 
-    let ids = |value: &Value| -> Vec<String> {
-        value["components"]
-            .as_array()
-            .expect("components 必须是数组")
-            .iter()
-            .map(|component| component["id"].as_str().unwrap_or("").to_string())
-            .collect()
-    };
-    assert_eq!(live["ok"], archived["ok"], "PR6-08 验收失败：ok 不一致");
-    assert_eq!(ids(live_result), ids(archived_result), "PR6-08 验收失败：组件集合不一致");
-    assert_eq!(live_result["components"].as_array().unwrap().len(), 10);
+    let live_result = live["result"]
+        .as_object()
+        .unwrap_or_else(|| panic!("PR7-08 验收失败：{} 的 result 必须是对象", label));
+    let archived_result = archived["result"]
+        .as_object()
+        .unwrap_or_else(|| panic!("PR7-08 验收失败：{} 归档的 result 必须是对象", label));
+
+    // result 顶层字段逐项对齐，并确认没有缺失/新增字段。
+    for key in [
+        "status",
+        "fidelity_level",
+        "teaching_scale",
+        "non_engineering_grade",
+        "plane",
+        "units",
+        "time_tu",
+        "seed",
+        "fault",
+        "components",
+        "mapping",
+        "rays",
+        "hits",
+        "metrics",
+        "animation",
+    ] {
+        assert_eq!(
+            live_result.get(key),
+            archived_result.get(key),
+            "PR7-08 验收失败：{} 的 result.{} 与 v2 归档不一致",
+            label,
+            key
+        );
+    }
+    let mut live_keys: Vec<&str> = live_result.keys().map(String::as_str).collect();
+    let mut archived_keys: Vec<&str> = archived_result.keys().map(String::as_str).collect();
+    live_keys.sort_unstable();
+    archived_keys.sort_unstable();
     assert_eq!(
-        live_result["rays"].as_array().unwrap().len(),
-        archived_result["rays"].as_array().unwrap().len(),
-        "PR6-08 验收失败：光线数量不一致"
+        live_keys, archived_keys,
+        "PR7-08 验收失败：{} 的 result 顶层字段集合与归档不一致",
+        label
     );
-    assert_eq!(live_result["metrics"], archived_result["metrics"], "PR6-08 验收失败：metrics 不一致");
+
+    let live_components = live_result["components"]
+        .as_array()
+        .unwrap_or_else(|| panic!("PR7-08 验收失败：{} 的 components 必须是数组", label));
+    let archived_components = archived_result["components"].as_array().unwrap();
+    assert_eq!(live_components.len(), 10, "PR7-08 验收失败：组件数必须为 10");
+    assert_eq!(live_components.len(), archived_components.len());
+    fn component_ids(items: &[Value]) -> Vec<&str> {
+        items
+            .iter()
+            .map(|item| item["id"].as_str().unwrap_or(""))
+            .collect()
+    }
+    assert_eq!(component_ids(live_components), component_ids(archived_components));
+    assert_eq!(component_ids(live_components), COMPONENT_IDS.to_vec());
+    for (index, (component, archived_component)) in live_components
+        .iter()
+        .zip(archived_components.iter())
+        .enumerate()
+    {
+        assert_eq!(
+            component["points"], archived_component["points"],
+            "PR7-08 验收失败：{} 的 components[{}].points 与归档不一致",
+            label, index
+        );
+    }
+    let collector = live_components
+        .iter()
+        .find(|component| component["id"].as_str() == Some("collector_mirror"))
+        .unwrap_or_else(|| panic!("PR7-08 验收失败：{} 缺少 collector_mirror", label));
+    assert_eq!(collector["points"].as_array().unwrap().len(), 15);
+
+    let live_rays = live_result["rays"].as_array().unwrap();
+    let archived_rays = archived_result["rays"].as_array().unwrap();
+    assert_eq!(live_rays.len(), archived_rays.len());
+    for (index, (ray, archived_ray)) in live_rays.iter().zip(archived_rays.iter()).enumerate() {
+        assert_eq!(ray, archived_ray, "PR7-08 验收失败：{} 的 rays[{}] 不一致", label, index);
+    }
+    let center = live_rays
+        .iter()
+        .find(|ray| ray["id"].as_u64() == Some(10))
+        .unwrap_or_else(|| panic!("PR7-08 验收失败：{} 缺少 ray #10 中心光线", label));
+    let center_points = center["points"]
+        .as_array()
+        .unwrap_or_else(|| panic!("PR7-08 验收失败：中心光线的 points 必须是数组"));
+    assert_eq!(center_points.len(), 8, "PR7-08 验收失败：中心光线应有 8 个点");
+
+    // IF 只作为 waypoint：坐标来自 mapping，且写入中心光线 points[2]，不计入组件。
+    let if_x = live_result["mapping"]["if_x_du"].as_f64().unwrap_or(f64::NAN);
+    let if_z = live_result["mapping"]["if_z_du"].as_f64().unwrap_or(f64::NAN);
+    assert_eq!((if_x, if_z), (-70.0, 0.0), "PR7-08 验收失败：IF 锚点应为 (-70,0)");
+    assert_eq!(center_points[2][0].as_f64(), Some(if_x));
+    assert_eq!(center_points[2][1].as_f64(), Some(if_z));
+
+    assert_eq!(live_result["metrics"], archived_result["metrics"]);
     for key in [
         "droplet_z_du",
         "laser_phase",
@@ -727,47 +793,175 @@ fn device_view_matches_cli_fixture() {
     ] {
         assert_eq!(
             live_result["animation"][key], archived_result["animation"][key],
-            "PR6-08 验收失败：animation.{} 不一致",
-            key
+            "PR7-08 验收失败：{} 的 animation.{} 不一致",
+            label, key
         );
     }
 
-    let data = parse_device_view_json(&live_json)
-        .unwrap_or_else(|e| panic!("PR6-08 验收失败：UI 解析内核结果失败：{}", e));
-    assert_eq!(data.components.len(), 10);
-    assert_eq!(data.rays.len(), 21);
-    assert_eq!(data.metrics.ray_count, 21);
+    // UI 解析路径必须与 CLI 归档同源：同一份强类型数据逐字段相等。
+    let live_data = parse_device_view_json(live_json)
+        .unwrap_or_else(|e| panic!("PR7-08 验收失败：{} 的 UI 解析内核结果失败：{}", label, e));
+    let archived_data = parse_device_view_json(archived_json)
+        .unwrap_or_else(|e| panic!("PR7-08 验收失败：{} 的 UI 解析归档失败：{}", label, e));
+    assert_eq!(live_data, archived_data, "PR7-08 验收失败：{} 的 UI 解析结果与归档不一致", label);
+}
 
-    // 故障效果：source_power_drop 的 animation.fault / 强度因子 / 命中总强度均下降，
-    // 且与同请求（time=1.25, seed=1）的 CLI 归档一致。
+/// PR7-08：真实 DLL 调用 `euv_exec` 后与 v2 归档逐字段比对。
+/// 未设置 EUV_DLL_PATH 时打印跳过并返回；`acceptance_pr3_full_loop` 仍保持硬前置，不受此影响。
+#[test]
+fn device_view_matches_cli_fixture() {
+    let raw = match std::env::var_os("EUV_DLL_PATH") {
+        Some(value) if !value.is_empty() => value,
+        _ => {
+            eprintln!("EUV_DLL_PATH 未设置，跳过 PR7-08 设备前视图 fixture 验收");
+            return;
+        }
+    };
+    let kernel = match EuvKernel::load(&PathBuf::from(raw)) {
+        Ok(kernel) => kernel,
+        Err(e) => panic!("PR7-08 验收失败：加载内核 DLL 失败：{}", e),
+    };
+    let session = match kernel.session() {
+        Ok(session) => session,
+        Err(e) => panic!("PR7-08 验收失败：创建会话失败：{}", e),
+    };
+    let live_json = match session.exec(
+        r#"{"cmd":"device_view","config":{},"time_tu":0.0,"ray_count":21,"seed":1,"fault":"none"}"#,
+    ) {
+        Ok(json) => json,
+        Err(e) => panic!("PR7-08 验收失败：执行 device_view 失败：{}", e),
+    };
+    assert_device_view_matches_v2_fixture(
+        &live_json,
+        DEVICE_VIEW_DEFAULT_FIXTURE,
+        "device_view_default",
+    );
+
+    // 故障效果：source_drop 与同请求（time=1.25, seed=1）的 v2 归档同源，
+    // 且强度因子与命中总强度都低于默认帧。
     let drop_json = match session.exec(
         r#"{"cmd":"device_view","config":{},"time_tu":1.25,"ray_count":21,"seed":1,"fault":"source_power_drop"}"#,
     ) {
         Ok(json) => json,
-        Err(e) => panic!("PR6-08 验收失败：执行 source_power_drop 失败：{}", e),
+        Err(e) => panic!("PR7-08 验收失败：执行 source_power_drop 失败：{}", e),
     };
-    let drop_archived: Value = serde_json::from_str(SOURCE_DROP_FIXTURE)
-        .unwrap_or_else(|e| panic!("PR6-08 验收失败：故障 CLI 归档不是合法 JSON：{}", e));
-    let drop_live: Value = serde_json::from_str(&drop_json)
-        .unwrap_or_else(|e| panic!("PR6-08 验收失败：故障内核结果不是合法 JSON：{}", e));
-    assert_eq!(
-        drop_live["result"]["animation"],
-        drop_archived["result"]["animation"],
-        "PR6-08 验收失败：source_power_drop 动画字段与归档不一致"
+    assert_device_view_matches_v2_fixture(
+        &drop_json,
+        DEVICE_VIEW_SOURCE_DROP_FIXTURE,
+        "device_view_source_drop",
     );
-    assert_eq!(
-        drop_live["result"]["metrics"],
-        drop_archived["result"]["metrics"],
-        "PR6-08 验收失败：source_power_drop 指标与归档不一致"
-    );
+
+    let data = parse_device_view_json(&live_json)
+        .unwrap_or_else(|e| panic!("PR7-08 验收失败：UI 解析内核结果失败：{}", e));
     let drop = parse_device_view_json(&drop_json)
-        .unwrap_or_else(|e| panic!("PR6-08 验收失败：UI 解析故障结果失败：{}", e));
+        .unwrap_or_else(|e| panic!("PR7-08 验收失败：UI 解析故障结果失败：{}", e));
     assert_eq!(drop.animation.fault, "source_power_drop");
     assert!(drop.animation.intensity_factor < data.animation.intensity_factor);
     let total = |hits: &[crate::panels::DeviceHit]| -> f64 {
         hits.iter().map(|hit| hit.intensity).sum()
     };
-    assert!(total(&drop.hits) < total(&data.hits), "故障后命中总强度应下降");
+    assert!(total(&drop.hits) < total(&data.hits), "PR7-08 验收失败：故障后命中总强度应下降");
 
-    eprintln!("PR6-08 fixture 验收：10 组件 / 21 光线 / metrics 与 animation 关键字段一致；故障强度下降");
+    eprintln!("PR7-08 fixture 验收：10 组件 / 15 点收集镜 / 中心光线 8 点 / IF (-70,0) / metrics / animation 逐字段一致；故障强度下降");
+}
+
+/// PR7-08：v2 归档 → UI 解析 → 工作台指标 / 画布关键函数的端到端 fixture 测试。
+/// 不依赖 DLL；展示值必须来自归档，而不是设计稿示意数字。
+#[test]
+fn workbench_v2_fixture_drives_displayed_values_and_canvas_geometry() {
+    let archived: Value = serde_json::from_str(DEVICE_VIEW_DEFAULT_FIXTURE)
+        .unwrap_or_else(|e| panic!("PR7-08 工作台 fixture 不是合法 JSON：{}", e));
+    let result = &archived["result"];
+    let data = parse_device_view_json(DEVICE_VIEW_DEFAULT_FIXTURE)
+        .unwrap_or_else(|e| panic!("PR7-08 工作台 UI 解析归档失败：{}", e));
+
+    // 右栏 2×2 指标卡：与归档字段逐项对应，并锁定用户可见格式。
+    let snapshot = metric_snapshot(&data);
+    let throughput = result["metrics"]["throughput"].as_f64().unwrap();
+    let uniformity = result["metrics"]["uniformity"].as_f64().unwrap();
+    let hit_count = result["metrics"]["hit_count"].as_u64().unwrap() as usize;
+    let ray_count = result["metrics"]["ray_count"].as_u64().unwrap() as usize;
+    let intensity = result["animation"]["intensity_factor"].as_f64().unwrap();
+    let stage_offset = result["animation"]["stage_offset_x_du"].as_f64().unwrap();
+    assert_eq!(data.metrics.throughput, throughput);
+    assert_eq!(data.metrics.uniformity, uniformity);
+    assert_eq!(data.metrics.hit_count, hit_count);
+    assert_eq!(data.metrics.ray_count, ray_count);
+    assert_eq!(snapshot.hit_rate, format!("{:.1}%", throughput * 100.0));
+    assert_eq!(snapshot.hit_rate, "85.7%");
+    assert_eq!(snapshot.ray_fraction, format!("{} / {} 条", hit_count, ray_count));
+    assert_eq!(snapshot.ray_fraction, "18 / 21 条");
+    assert_eq!(snapshot.hit_bar, throughput);
+    assert_eq!(snapshot.uniformity, format!("{:.3}", uniformity));
+    assert_eq!(snapshot.uniformity, "0.889");
+    assert_eq!(snapshot.uniformity_bar, uniformity);
+    assert_eq!(snapshot.intensity_factor, format!("{:.2}", intensity));
+    assert_eq!(snapshot.intensity_factor, "1.00");
+    assert_eq!(snapshot.stage_offset, format_signed_du(stage_offset));
+    assert_eq!(snapshot.stage_offset, "+0.00 du");
+
+    // 动画字段与光线去向也只从同一份 DeviceViewData 派生。
+    let anim = animation_snapshot(&data);
+    assert_eq!(anim.droplet_z, format!("{:.2} du", result["animation"]["droplet_z_du"].as_f64().unwrap()));
+    assert_eq!(anim.droplet_z, "69.17 du");
+    assert_eq!(anim.laser_phase, format!("{:.3}", result["animation"]["laser_phase"].as_f64().unwrap()));
+    assert_eq!(anim.laser_phase, "0.009");
+    assert_eq!(anim.laser_pulse, "开");
+    assert_eq!(anim.fault, "无故障");
+    let mut counts = (0_usize, 0_usize, 0_usize);
+    for ray in result["rays"].as_array().unwrap() {
+        match ray["terminated_reason"].as_str().unwrap_or("") {
+            "wafer_hit" => counts.0 += 1,
+            "mask_absorbed" => counts.1 += 1,
+            "missed" => counts.2 += 1,
+            _ => {}
+        }
+    }
+    let totals = ray_totals(&data);
+    assert_eq!((totals.wafer_hit, totals.mask_absorbed, totals.missed), counts);
+    assert_eq!(totals.total, ray_count);
+
+    // 画布中心光线 8 点逐点来自归档，points[2] 就是 IF waypoint。
+    let wire_rays = result["rays"].as_array().unwrap();
+    let wire_center = wire_rays
+        .iter()
+        .find(|ray| ray["id"].as_u64() == Some(10))
+        .unwrap_or_else(|| panic!("PR7-08 工作台 fixture 缺少 ray #10"));
+    let wire_points = wire_center["points"].as_array().unwrap();
+    let center = data.rays.iter().find(|ray| ray.id == 10).unwrap();
+    assert_eq!(center.points.len(), 8);
+    assert_eq!(wire_points.len(), center.points.len());
+    for (index, (point, wire)) in center.points.iter().zip(wire_points.iter()).enumerate() {
+        assert_eq!(point.x, wire[0].as_f64().unwrap(), "中心光线 points[{}].x 不一致", index);
+        assert_eq!(point.z, wire[1].as_f64().unwrap(), "中心光线 points[{}].z 不一致", index);
+    }
+    let if_point = if_position(&data);
+    assert_eq!(if_point.x, result["mapping"]["if_x_du"].as_f64().unwrap());
+    assert_eq!(if_point.z, result["mapping"]["if_z_du"].as_f64().unwrap());
+    assert_eq!((if_point.x, if_point.z), (-70.0, 0.0));
+    assert_eq!((center.points[2].x, center.points[2].z), (if_point.x, if_point.z));
+
+    // 画布关键函数：标注 / 平移 / 28% 末端 / alpha 都吃内核实际值。
+    assert_eq!(stage_offset_text(data.animation.stage_offset_x_du), "平台偏移 +0.00 du");
+    let wafer = data.components.iter().find(|component| component.id == "wafer").unwrap();
+    for point in &wafer.points {
+        let shifted = offset_point(*point, data.animation.stage_offset_x_du);
+        assert_eq!((shifted.x, shifted.z), (point.x, point.z));
+    }
+    let tail = tail_polyline(&center.points, RAY_TAIL_FRACTION);
+    assert!(tail.len() >= 2);
+    assert_eq!(
+        (tail.last().unwrap().x, tail.last().unwrap().z),
+        (center.points.last().unwrap().x, center.points.last().unwrap().z)
+    );
+    let alpha_full = ray_body_alpha(center.intensity, data.animation.intensity_factor);
+    let alpha_half = ray_body_alpha(center.intensity, 0.5);
+    assert!((alpha_half - alpha_full * 0.5).abs() < 1e-6, "亮度必须随内核 intensity_factor 线性缩放");
+
+    // WorkbenchApp 消费同一份 DeviceViewData 后仍处于 Ready，指标不漂移。
+    let mut app = WorkbenchApp::default();
+    app.set_data(data);
+    assert_eq!(app.state(), WorkbenchState::Ready);
+    assert_eq!(metric_snapshot(app.device_data.as_ref().unwrap()), snapshot);
+    eprintln!("PR7-08 工作台 fixture：85.7% / 0.889 / 1.00 / +0.00 du / 中心光线 8 点 / IF (-70,0) 全部与归档一致");
 }
